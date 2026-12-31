@@ -100,6 +100,87 @@ function duplicateOf(record, excludeId = '') {
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 
+const BC_COLORS = ['#7c3aed','#a855f7','#d94f9b','#f06bb0','#5b5bd6','#38b6d3','#8b5cf6','#ec4899'];
+function recordDate(r){ return r.tanggal || r.inputDate || ''; }
+function renderRadial(){
+  const groups=BC_TYPES.map((type,i)=>({type,count:records.filter(r=>r.jenisDokumen===type).length,color:BC_COLORS[i]}));
+  const total=groups.reduce((a,g)=>a+g.count,0), max=Math.max(1,...groups.map(g=>g.count));
+  const ticks=[]; let cursor=0;
+  groups.forEach(g=>{
+    const n=total?Math.max(g.count?2:0,Math.round(g.count/total*40)):0;
+    for(let k=0;k<n && cursor<40;k++,cursor++){
+      const a=(cursor/40)*Math.PI*2-Math.PI/2, len=28+(g.count/max)*42;
+      const r1=94,r2=r1+len;
+      ticks.push(`<line x1="${150+Math.cos(a)*r1}" y1="${150+Math.sin(a)*r1}" x2="${150+Math.cos(a)*r2}" y2="${150+Math.sin(a)*r2}" stroke="${g.color}" stroke-width="15" stroke-linecap="round" opacity="${.55+.45*(g.count/max)}"><title>${g.type}: ${g.count} dokumen</title></line>`);
+    }
+  });
+  for(;cursor<40;cursor++){const a=(cursor/40)*Math.PI*2-Math.PI/2;ticks.push(`<line x1="${150+Math.cos(a)*94}" y1="${150+Math.sin(a)*94}" x2="${150+Math.cos(a)*126}" y2="${150+Math.sin(a)*126}" stroke="#eadfea" stroke-width="15" stroke-linecap="round"/>`)}
+  return `<article class="card radial-card">
+    <div class="card-head"><div><p class="eyebrow">SUMMARY</p><h2>Dokumen per jenis BC</h2></div><span class="saved-pill">${fmtNum(total)} tercatat</span></div>
+    <div class="radial-wrap">
+      <svg class="radial-chart" viewBox="0 0 300 300" role="img" aria-label="Chart radial dokumen per jenis BC">${ticks.join('')}
+        <text x="150" y="139" text-anchor="middle" class="radial-label">SUMMARY</text>
+        <text x="150" y="178" text-anchor="middle" class="radial-total" data-count="${total}">${fmtNum(total)}</text>
+      </svg>
+      <div class="radial-legend">${groups.map(g=>`<div><i style="background:${g.color}"></i><span>${g.type}</span><strong data-count="${g.count}">${fmtNum(g.count)}</strong><small data-count="${total?Math.round(g.count/total*100):0}" data-suffix="%">0%</small></div>`).join('')}</div>
+    </div>
+  </article>`;
+}
+function renderActivity(){
+  const counts=new Map();
+  records.forEach(r=>{const d=recordDate(r); if(d) counts.set(d,(counts.get(d)||0)+1)});
+  const dates=[...counts.keys()].sort();
+  const end=dates.length?new Date(dates[dates.length-1]+'T00:00:00'):new Date();
+  const days=[]; for(let i=83;i>=0;i--){const d=new Date(end);d.setDate(end.getDate()-i);const iso=d.toISOString().slice(0,10);days.push({date:d,iso,count:counts.get(iso)||0})}
+  const max=Math.max(1,...days.map(d=>d.count));
+  const sum=(arr)=>arr.reduce((a,d)=>a+d.count,0);
+  const week=sum(days.slice(-7)), prevWeek=sum(days.slice(-14,-7));
+  const month=sum(days.slice(-30)), prevMonth=sum(days.slice(-60,-30));
+  const delta=(a,b)=>b?`${a>=b?'↑':'↓'} ${Math.abs(Math.round((a-b)/b*100))}%`:(a?'↑ 100%':'—');
+  const fmtShort=(d)=>d.toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'});
+  return `<article class="card activity-card">
+    <div class="activity-head">
+      <div><p class="eyebrow">ACTIVITY TRACKER</p><h2>Aktivitas dokumen</h2><p>${fmtShort(days[0].date)} — ${fmtShort(days[83].date)} · berdasarkan tanggal dokumen</p></div>
+      <div class="activity-totals">
+        <div><span>◆ Mingguan</span><strong><span data-count="${week}">0</span> <em>${delta(week,prevWeek)}</em></strong><small>dibanding ${fmtNum(prevWeek)} minggu lalu</small></div>
+        <div><span>✦ Bulanan</span><strong><span data-count="${month}">0</span> <em>${delta(month,prevMonth)}</em></strong><small>dibanding ${fmtNum(prevMonth)} bulan lalu</small></div>
+      </div>
+    </div>
+    <div class="heatmap" role="img" aria-label="Heatmap aktivitas dokumen 84 hari terakhir">
+      ${days.map(d=>{const level=d.count===0?0:Math.min(5,Math.ceil(d.count/max*5));return `<span class="heat level-${level}" title="${fmtShort(d.date)} · ${d.count} dokumen" ${d.count?`data-count="${d.count}"`:''}>${d.count||''}</span>`}).join('')}
+    </div>
+    <div class="heat-scale"><span>Sedikit</span><i class="level-0"></i><i class="level-1"></i><i class="level-2"></i><i class="level-3"></i><i class="level-4"></i><i class="level-5"></i><span>Banyak</span><small>Arahkan kursor ke kotak untuk tanggal & jumlah</small></div>
+  </article>`;
+}
+function renderStatusCard(byStatus){
+  return `<article class="card status-card">
+    <div class="card-head"><div><p class="eyebrow">STATUS</p><h2>Alur dokumen</h2></div><span class="saved-pill">${records.length} tersimpan lokal</span></div>
+    <div class="status-bars">${byStatus.map(({status,count})=>`
+      <div class="status-row"><span class="status-name">${esc(status)}</span>
+      <div class="bar-track"><div class="bar-fill ${statusClass(status)}" style="width:${records.length?Math.max(count/records.length*100,count?10:0):0}%">${count?`<em>${count}</em>`:''}</div></div>
+      <span class="status-count" data-count="${records.length?Math.round(count/records.length*100):0}" data-suffix="%">0%</span></div>`).join('')}
+    </div>
+    <p class="status-note">Upload PDF, periksa hasil baca, simpan ke rekap, lalu export Excel. Semua diproses lokal di browser.</p>
+  </article>`;
+}
+
+function animateCounts(){
+  const els=[...document.querySelectorAll('[data-count]')];
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){
+    els.forEach(el=>{el.textContent=fmtNum(Number(el.dataset.count)||0)+(el.dataset.suffix||'')});return;
+  }
+  const duration=1900,start=performance.now();
+  const tick=(now)=>{
+    const t=Math.min(1,(now-start)/duration), eased=1-Math.pow(1-t,4);
+    els.forEach(el=>{
+      const target=Number(el.dataset.count)||0;
+      el.textContent=fmtNum(Math.round(target*eased))+(el.dataset.suffix||'');
+    });
+    if(t<1 && els[0]?.isConnected) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
 function render() {
   const entrance = !hasRendered;
   const list = filteredRecords();
@@ -140,9 +221,9 @@ function render() {
     <section class="page-head">
       <h1>Dashboard</h1>
       <div class="head-stats">
-        <div><strong>${pad2(records.length)}</strong><span>Total<br>dokumen</span></div>
-        <div><strong>${pad2(thisMonth)}</strong><span>Dokumen<br>bulan ini</span></div>
-        <div><strong>${pad2(completed)}</strong><span>Completed<br>dokumen</span></div>
+        <div><strong data-count="${records.length}">0</strong><span>Total<br>dokumen</span></div>
+        <div><strong data-count="${thisMonth}">0</strong><span>Dokumen<br>bulan ini</span></div>
+        <div><strong data-count="${completed}">0</strong><span>Completed<br>dokumen</span></div>
       </div>
       <div class="head-actions">
         <button class="btn ghost pill" data-action="manual-add">Input manual&ensp;＋</button>
@@ -153,47 +234,10 @@ function render() {
 
     <section class="bento">
       <div class="bento-main">
-        <article class="card rhythm-card">
-          <div class="card-head">
-            <h2>Alur dokumen</h2>
-            <div class="legend">
-              <span><i class="dot black"></i>Completed</span>
-              <span><i class="dot pink"></i>Berjalan</span>
-              <span><i class="dot hatch"></i>Belum mulai</span>
-              <span class="saved-pill">✦ ${records.length} dokumen tersimpan lokal</span>
-            </div>
-          </div>
-          <p class="rhythm-copy">Upload PDF BC/CEISA, periksa hasil bacanya, simpan ke rekap, lalu ekspor ke Excel. Nomor pengajuan, pendaftaran, pengirim, penerima, valuta, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis.</p>
-          <div class="status-bars">
-            ${byStatus.map(({ status, count }) => `
-              <div class="status-row">
-                <span class="status-name">${esc(status)}</span>
-                <div class="bar-track"><div class="bar-fill ${statusClass(status)}" style="width:${records.length ? Math.max(count / records.length * 100, count ? 9 : 0) : 0}%;${count ? '' : 'padding-right:0'}">${count ? `<em>${count}</em>` : ''}</div></div>
-                <span class="status-count">${records.length ? Math.round(count / records.length * 100) : 0}%</span>
-              </div>`).join('')}
-          </div>
-          <div class="bc-chips">${BC_TYPES.map((t) => `<span>${t}</span>`).join('')}</div>
-        </article>
-
-        <div class="mini-grid">
-          <article class="card mini-card">
-            <div class="mini-head"><h3>Total dokumen</h3><span class="mini-arrow">↗</span></div>
-            <strong class="mini-num">${fmtNum(records.length)}</strong>
-            <div class="mini-meter"><i style="width:${pct}%"></i></div>
-            <small>${fmtNum(completed)} completed · ${fmtNum(pending)} belum</small>
-          </article>
-          <article class="card mini-card">
-            <div class="mini-head"><h3>Dokumen bulan ini</h3><span class="mini-arrow">↗</span></div>
-            <strong class="mini-num">${fmtNum(thisMonth)}</strong>
-            <div class="mini-meter pink"><i style="width:${records.length ? thisMonth / records.length * 100 : 0}%"></i></div>
-            <small>berdasarkan tanggal dokumen</small>
-          </article>
-          <article class="card mini-card">
-            <div class="mini-head"><h3>Jenis BC tercatat</h3><span class="mini-arrow">＋</span></div>
-            <strong class="mini-num">${fmtNum(bcKinds)}</strong>
-            <div class="mini-meter"><i style="width:${bcKinds / BC_TYPES.length * 100}%"></i></div>
-            <small>dari ${BC_TYPES.length} jenis dokumen BC</small>
-          </article>
+        ${renderActivity()}
+        <div class="summary-grid">
+          ${renderRadial()}
+          ${renderStatusCard(byStatus)}
         </div>
       </div>
 
@@ -202,9 +246,9 @@ function render() {
           <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden>
           <div class="visual-top">
             <span>Progress rekap</span>
-            <strong>${pct}%</strong>
+            <strong data-count="${pct}" data-suffix="%">0%</strong>
             <span>Dokumen completed</span>
-            <strong>${pad2(completed)}</strong>
+            <strong data-count="${completed}">0</strong>
           </div>
           <div class="visual-bottom">
             <p>Halo, siap rekap<br>dokumen hari ini?</p>
@@ -258,6 +302,7 @@ function render() {
   <div id="processing" class="processing" hidden><div class="spinner"></div><strong id="processing-text">Membaca PDF...</strong><span>Data tidak dikirim ke server.</span></div>`;
 
   bindEvents();
+  animateCounts();
   hasRendered = true;
 }
 
