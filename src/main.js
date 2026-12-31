@@ -29,6 +29,7 @@ let editing = null;
 let detailId = null;
 let filters = { q: '', jenis: '', status: '', from: '', to: '' };
 let toastTimer;
+let hasRendered = false;
 
 const app = document.querySelector('#app');
 
@@ -97,6 +98,7 @@ function duplicateOf(record, excludeId = '') {
 function pad2(n) { return String(n).padStart(2, '0'); }
 
 function render() {
+  const entrance = !hasRendered;
   const list = filteredRecords();
   const now = new Date();
   const thisMonth = records.filter((r) => r.tanggal?.startsWith(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)).length;
@@ -114,7 +116,7 @@ function render() {
     .slice(0, 4);
 
   app.innerHTML = `
-  <div class="app-shell">
+  <div class="app-shell${entrance ? ' entrance' : '' }">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark"><span></span><span></span></div>
@@ -132,7 +134,7 @@ function render() {
       </div>
     </header>
 
-    <section class="page-head reveal">
+    <section class="page-head">
       <h1>Dashboard</h1>
       <div class="head-stats">
         <div><strong>${pad2(records.length)}</strong><span>Total<br>dokumen</span></div>
@@ -145,7 +147,7 @@ function render() {
       </div>
     </section>
 
-    <section class="bento reveal">
+    <section class="bento">
       <div class="bento-main">
         <article class="card rhythm-card">
           <div class="card-head">
@@ -221,7 +223,7 @@ function render() {
 
     ${drafts.length ? renderDrafts() : ''}
 
-    <section class="panel card reveal" id="panel-dokumen">
+    <section class="panel card" id="panel-dokumen">
       <div class="panel-head">
         <div><p class="eyebrow">REKAP</p><h2>Dokumen tersimpan</h2><p>${list.length} dari ${records.length} dokumen ditampilkan</p></div>
         <div class="export-actions">
@@ -249,6 +251,7 @@ function render() {
   <div id="processing" class="processing" hidden><div class="spinner"></div><strong id="processing-text">Membaca PDF...</strong><span>Data tidak dikirim ke server.</span></div>`;
 
   bindEvents();
+  hasRendered = true;
 }
 
 function renderEmpty() {
@@ -420,6 +423,8 @@ function renderDetail(r) {
 
 const MONTHS_ID = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const DAYS_ID = ['Sen','Sel','Rab','Kam','Jum','Sab','Min'];
+const CHEVRON_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"></path></svg>';
+const CALENDAR_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="15" rx="3"></rect><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"></path></svg>';
 
 function closeCustomMenus(except = null) {
   document.querySelectorAll('.custom-control.open').forEach((control) => {
@@ -432,10 +437,46 @@ function closeCustomMenus(except = null) {
 function positionCustomMenu(control) {
   const menu = control.querySelector('.custom-menu');
   if (!menu) return;
-  menu.classList.remove('align-right');
   const rect = control.getBoundingClientRect();
-  const width = Math.max(rect.width, control.classList.contains('custom-date') ? 292 : 220);
-  if (rect.left + width > window.innerWidth - 12) menu.classList.add('align-right');
+  const gutter = 12;
+  const gap = 8;
+  const isDate = control.classList.contains('custom-date');
+  const width = Math.min(
+    window.innerWidth - gutter * 2,
+    isDate ? 292 : Math.max(rect.width, 220),
+  );
+
+  menu.classList.remove('align-right', 'open-up');
+  menu.style.width = `${width}px`;
+  menu.style.maxHeight = '';
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+
+  const naturalHeight = isDate
+    ? menu.scrollHeight
+    : Math.min(menu.scrollHeight, 360);
+  const spaceBelow = window.innerHeight - rect.bottom - gap - gutter;
+  const spaceAbove = rect.top - gap - gutter;
+  const openUp = naturalHeight > spaceBelow && spaceAbove > spaceBelow;
+  const available = Math.max(160, openUp ? spaceAbove : spaceBelow);
+  const height = Math.min(naturalHeight, available);
+  const preferredTop = openUp
+    ? rect.top - gap - height
+    : rect.bottom + gap;
+  const top = Math.min(
+    Math.max(gutter, preferredTop),
+    Math.max(gutter, window.innerHeight - height - gutter),
+  );
+  const left = Math.min(
+    Math.max(gutter, rect.left),
+    Math.max(gutter, window.innerWidth - width - gutter),
+  );
+
+  menu.classList.toggle('open-up', openUp);
+  menu.classList.toggle('align-right', left < rect.left);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.style.maxHeight = `${height}px`;
 }
 
 function toggleCustomMenu(control) {
@@ -479,7 +520,7 @@ function enhanceSelects() {
       select.dataset.required = 'true';
       select.required = false;
     }
-    const { wrapper, menu, valueEl } = makeCustomShell(select, 'custom-select', '', '⌄');
+    const { wrapper, menu, valueEl } = makeCustomShell(select, 'custom-select', '', CHEVRON_ICON);
     const sync = () => {
       const selected = select.selectedOptions[0];
       valueEl.textContent = selected?.textContent || 'Pilih';
@@ -521,7 +562,7 @@ function isoDate(year, month, day) {
 function enhanceDates() {
   document.querySelectorAll('input[type="date"]:not([data-customized])').forEach((input) => {
     input.dataset.customized = 'true';
-    const { wrapper, menu, valueEl } = makeCustomShell(input, 'custom-date', '', '▦');
+    const { wrapper, menu, valueEl } = makeCustomShell(input, 'custom-date', '', CALENDAR_ICON);
     let view = input.value ? new Date(`${input.value}T00:00:00`) : new Date();
     let mode = 'days';
     const syncLabel = () => {
@@ -599,6 +640,7 @@ function enhanceDates() {
         view = new Date(year, Number(button.dataset.month), 1);
         mode = 'days';
         renderCalendar();
+        positionCustomMenu(wrapper);
       }));
       menu.querySelectorAll('[data-date]').forEach((button) => button.addEventListener('click', (event) => {
         event.preventDefault();
@@ -625,6 +667,25 @@ function bindEvents() {
   ['dragenter', 'dragover'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.add('drag'); }));
   ['dragleave', 'drop'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.remove('drag'); }));
   dz?.addEventListener('drop', (ev) => handleFiles([...ev.dataTransfer.files]));
+  if (dz && window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    let parallaxFrame = 0;
+    dz.addEventListener('pointermove', (event) => {
+      if (parallaxFrame) return;
+      parallaxFrame = requestAnimationFrame(() => {
+        parallaxFrame = 0;
+        const rect = dz.getBoundingClientRect();
+        const x = ((event.clientX - rect.left) / rect.width - .5) * -14;
+        const y = ((event.clientY - rect.top) / rect.height - .5) * -10;
+        dz.style.setProperty('--par-x', `${x.toFixed(1)}px`);
+        dz.style.setProperty('--par-y', `${y.toFixed(1)}px`);
+      });
+    });
+    dz.addEventListener('pointerleave', () => {
+      dz.style.setProperty('--par-x', '0px');
+      dz.style.setProperty('--par-y', '0px');
+    });
+  }
 
   const bindFilter = (id, key) => document.querySelector(id)?.addEventListener('input', (e) => {
     filters[key] = e.target.value;
@@ -821,5 +882,12 @@ document.addEventListener('keydown', (event) => {
     editing = null; detailId = null; render();
   }
 });
+
+const repositionOpenMenu = () => {
+  const open = document.querySelector('.custom-control.open');
+  if (open) positionCustomMenu(open);
+};
+window.addEventListener('resize', repositionOpenMenu);
+window.addEventListener('scroll', repositionOpenMenu, true);
 
 render();
