@@ -4,12 +4,16 @@ import * as XLSX from 'xlsx';
 import { extractPdfPages } from './pdfText.js';
 import { parseCeisaText, parseNumber } from './parser.js';
 import { createWorkbook, exportRows } from './exporter.js';
+import '@fontsource/poppins/300.css';
 import '@fontsource/poppins/400.css';
 import '@fontsource/poppins/500.css';
 import '@fontsource/poppins/600.css';
 import '@fontsource/poppins/700.css';
 import '@fontsource/poppins/800.css';
+import { BACKGROUND_IMAGE } from './background.js';
 import './style.css';
+
+document.documentElement.style.setProperty('--bg-image', `url("${BACKGROUND_IMAGE}")`);
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -88,6 +92,8 @@ function duplicateOf(record, excludeId = '') {
   ));
 }
 
+function pad2(n) { return String(n).padStart(2, '0'); }
+
 function render() {
   const list = filteredRecords();
   const now = new Date();
@@ -96,55 +102,129 @@ function render() {
   const pending = records.filter((r) => r.status !== 'Completed').length;
   const bcKinds = new Set(records.map((r) => r.jenisDokumen).filter(Boolean)).size;
   const detail = records.find((r) => r.id === detailId);
+  const pct = records.length ? Math.round(completed / records.length * 100) : 0;
+  const byStatus = STATUSES.map((status) => ({
+    status,
+    count: records.filter((r) => r.status === status).length,
+  }));
+  const recent = [...records]
+    .sort((a, b) => (b.inputDate || '').localeCompare(a.inputDate || '') || (b.tanggal || '').localeCompare(a.tanggal || ''))
+    .slice(0, 4);
 
   app.innerHTML = `
-  <div class="bg-orb orb-a"></div><div class="bg-orb orb-b"></div>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">▦</div>
-      <div><strong>Rekap IT Inventory</strong><span>Dokumen BC / CEISA</span></div>
-    </div>
-    <div class="top-actions">
-      <span class="privacy-pill">🔒 PDF diproses lokal di browser</span>
-      <button class="btn ghost" data-action="manual-add">＋ Input manual</button>
-      <button class="btn primary" data-action="choose-files">⬆ Upload PDF</button>
-    </div>
-  </header>
-
-  <main class="shell">
-    <section class="hero reveal">
-      <div>
-        <p class="eyebrow">IT INVENTORY · REPORT IT</p>
-        <h1>Upload PDF.<br><span>Rekap jadi rapi.</span></h1>
-        <p class="hero-copy">Nomor pengajuan, pendaftaran, pengirim, penerima, valuta, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis. Periksa hasilnya, simpan, lalu ekspor ke Excel.</p>
-        <div class="hero-points">
-          <span>✓ Banyak PDF sekaligus</span><span>✓ Bisa diedit</span><span>✓ Tersimpan di browser ini</span>
-        </div>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark"><span></span><span></span></div>
+        <strong>Rekap</strong>
       </div>
-      <label class="dropzone" id="dropzone">
-        <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden>
-        <div class="upload-icon">⇪</div>
-        <strong>Tarik PDF BC/CEISA ke sini</strong>
-        <span>atau klik untuk memilih satu / banyak file</span>
-        <small>BC 2.3 · 2.5 · 2.6.1 · 2.6.2 · 2.7 · 3.0 · 4.0 · 4.1</small>
-      </label>
+      <nav class="pill-nav" aria-label="Navigasi utama">
+        <button class="active" data-action="scroll-to" data-target=".page-head">▦&ensp;Dashboard</button>
+        <button data-action="scroll-to" data-target="#panel-dokumen">▤&ensp;Dokumen</button>
+        <button data-action="choose-files">⇪&ensp;Upload</button>
+        <button data-action="scroll-to" data-target="#panel-dokumen">⇩&ensp;Export</button>
+      </nav>
+      <div class="top-actions">
+        <span class="privacy-pill">🔒 PDF diproses lokal</span>
+        <div class="profile-chip"><span class="avatar">R</span><span class="profile-text"><strong>IT Inventory</strong><small>Dokumen BC / CEISA</small></span></div>
+      </div>
+    </header>
+
+    <section class="page-head reveal">
+      <h1>Dashboard</h1>
+      <div class="head-stats">
+        <div><strong>${pad2(records.length)}</strong><span>Total<br>dokumen</span></div>
+        <div><strong>${pad2(thisMonth)}</strong><span>Dokumen<br>bulan ini</span></div>
+        <div><strong>${pad2(completed)}</strong><span>Completed<br>dokumen</span></div>
+      </div>
+      <div class="head-actions">
+        <button class="btn ghost pill" data-action="manual-add">Input manual&ensp;＋</button>
+        <button class="btn dark pill" data-action="choose-files">Upload PDF&ensp;＋</button>
+      </div>
     </section>
 
-    <section class="stats reveal">
-      <article><span>Total dokumen</span><strong>${fmtNum(records.length)}</strong><small>${fmtNum(bcKinds)} jenis BC tercatat</small></article>
-      <article><span>Dokumen bulan ini</span><strong>${fmtNum(thisMonth)}</strong><small>berdasarkan tanggal dokumen</small></article>
-      <article><span>Completed</span><strong>${fmtNum(completed)}</strong><small>${records.length ? Math.round(completed / records.length * 100) : 0}% dari seluruh rekap</small></article>
-      <article><span>Belum completed</span><strong>${fmtNum(pending)}</strong><small>perlu ditindaklanjuti</small></article>
+    <section class="bento reveal">
+      <div class="bento-main">
+        <article class="card rhythm-card">
+          <div class="card-head">
+            <h2>Alur dokumen</h2>
+            <div class="legend">
+              <span><i class="dot black"></i>Completed</span>
+              <span><i class="dot lime"></i>Berjalan</span>
+              <span><i class="dot hatch"></i>Belum mulai</span>
+              <span class="saved-pill">✦ ${records.length} dokumen tersimpan lokal</span>
+            </div>
+          </div>
+          <p class="rhythm-copy">Upload PDF BC/CEISA, periksa hasil bacanya, simpan ke rekap, lalu ekspor ke Excel. Nomor pengajuan, pendaftaran, pengirim, penerima, valuta, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis.</p>
+          <div class="status-bars">
+            ${byStatus.map(({ status, count }) => `
+              <div class="status-row">
+                <span class="status-name">${esc(status)}</span>
+                <div class="bar-track"><div class="bar-fill ${statusClass(status)}" style="width:${records.length ? Math.max(count / records.length * 100, count ? 9 : 0) : 0}%;${count ? '' : 'padding-right:0'}">${count ? `<em>${count}</em>` : ''}</div></div>
+                <span class="status-count">${records.length ? Math.round(count / records.length * 100) : 0}%</span>
+              </div>`).join('')}
+          </div>
+          <div class="bc-chips">${BC_TYPES.map((t) => `<span>${t}</span>`).join('')}</div>
+        </article>
+
+        <div class="mini-grid">
+          <article class="card mini-card">
+            <div class="mini-head"><h3>Total dokumen</h3><span class="mini-arrow">↗</span></div>
+            <strong class="mini-num">${fmtNum(records.length)}</strong>
+            <div class="mini-meter"><i style="width:${pct}%"></i></div>
+            <small>${fmtNum(completed)} completed · ${fmtNum(pending)} belum</small>
+          </article>
+          <article class="card mini-card">
+            <div class="mini-head"><h3>Dokumen bulan ini</h3><span class="mini-arrow">↗</span></div>
+            <strong class="mini-num">${fmtNum(thisMonth)}</strong>
+            <div class="mini-meter lime"><i style="width:${records.length ? thisMonth / records.length * 100 : 0}%"></i></div>
+            <small>berdasarkan tanggal dokumen</small>
+          </article>
+          <article class="card mini-card">
+            <div class="mini-head"><h3>Jenis BC tercatat</h3><span class="mini-arrow">＋</span></div>
+            <strong class="mini-num">${fmtNum(bcKinds)}</strong>
+            <div class="mini-meter"><i style="width:${bcKinds / BC_TYPES.length * 100}%"></i></div>
+            <small>dari ${BC_TYPES.length} jenis dokumen BC</small>
+          </article>
+        </div>
+      </div>
+
+      <aside class="bento-side">
+        <label class="visual-card" id="dropzone">
+          <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden>
+          <div class="visual-top">
+            <span>Progress rekap</span>
+            <strong>${pct}%</strong>
+            <span>Dokumen completed</span>
+            <strong>${pad2(completed)}</strong>
+          </div>
+          <div class="visual-bottom">
+            <p>Halo, siap rekap<br>dokumen hari ini?</p>
+            <div class="visual-cta"><span>Tarik PDF BC/CEISA ke sini, atau klik untuk memilih file</span><i>⇪</i></div>
+          </div>
+        </label>
+
+        <article class="card recent-card">
+          <div class="card-head"><h2>Dokumen terakhir <sup>${pad2(recent.length)}</sup></h2><span class="mini-arrow">↗</span></div>
+          ${recent.length ? `<div class="recent-list">${recent.map((r, i) => `
+            <button class="recent-item" data-action="detail" data-id="${r.id}">
+              <span class="recent-thumb thumb-${i % 3}"></span>
+              <span class="recent-text"><strong>${esc(r.jenisDokumen || 'BC')} · ${esc(r.nomorPendaftaran || '-')}</strong><small>${esc(r.penerima || r.pengirim || '-')} · ${fmtDate(r.tanggal)}</small></span>
+              <span class="status ${statusClass(r.status)}">${esc(r.status)}</span>
+            </button>`).join('')}</div>`
+          : `<div class="recent-empty"><span class="recent-thumb thumb-0"></span><p>Belum ada dokumen. Upload PDF pertama untuk mulai membuat rekap.</p></div>`}
+        </article>
+      </aside>
     </section>
 
     ${drafts.length ? renderDrafts() : ''}
 
-    <section class="panel reveal">
+    <section class="panel card reveal" id="panel-dokumen">
       <div class="panel-head">
         <div><p class="eyebrow">REKAP</p><h2>Dokumen tersimpan</h2><p>${list.length} dari ${records.length} dokumen ditampilkan</p></div>
         <div class="export-actions">
-          <button class="btn ghost" data-action="export-csv" ${list.length ? '' : 'disabled'}>Export CSV</button>
-          <button class="btn excel" data-action="export-excel" ${list.length ? '' : 'disabled'}>⬇ Export Excel</button>
+          <button class="btn ghost pill" data-action="export-csv" ${list.length ? '' : 'disabled'}>Export CSV</button>
+          <button class="btn dark pill" data-action="export-excel" ${list.length ? '' : 'disabled'}>⬇ Export Excel</button>
         </div>
       </div>
       <div class="filters">
@@ -153,13 +233,13 @@ function render() {
         <label class="filter-field"><span class="filter-label">Status</span><select id="filter-status"><option value="">Semua status</option>${STATUSES.map((s) => `<option ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
         <label class="filter-field"><span class="filter-label">Tanggal dari</span><input id="filter-from" type="date" value="${esc(filters.from)}"></label>
         <label class="filter-field"><span class="filter-label">Sampai</span><input id="filter-to" type="date" value="${esc(filters.to)}"></label>
-        <div class="filter-field filter-action"><span class="filter-label" aria-hidden="true">&nbsp;</span><button class="btn ghost" data-action="reset-filter">Reset</button></div>
+        <div class="filter-field filter-action"><span class="filter-label" aria-hidden="true">&nbsp;</span><button class="btn ghost pill" data-action="reset-filter">Reset</button></div>
       </div>
       ${list.length ? renderTable(list) : renderEmpty()}
     </section>
 
     <footer>Data rekap hanya tersimpan di browser/perangkat ini. Export Excel berkala untuk backup. Website ini tidak menulis ke Google Sheet.</footer>
-  </main>
+  </div>
 
   ${detail ? renderDetail(detail) : ''}
   ${editing ? renderEditor(editing.record) : ''}
@@ -173,7 +253,7 @@ function renderEmpty() {
   return `<div class="empty">
     <div>▤</div><h3>${records.length ? 'Tidak ada dokumen yang cocok' : 'Belum ada rekap'}</h3>
     <p>${records.length ? 'Coba longgarkan pencarian atau filter tanggal.' : 'Upload PDF BC/CEISA pertama untuk mulai membuat rekap.'}</p>
-    ${records.length ? '' : '<button class="btn primary" data-action="choose-files">Upload PDF</button>'}
+    ${records.length ? '' : '<button class="btn dark pill" data-action="choose-files">Upload PDF&ensp;＋</button>'}
   </div>`;
 }
 
@@ -469,6 +549,7 @@ document.addEventListener('click', (event) => {
   const index = Number(target.dataset.index);
 
   if (action === 'choose-files') document.querySelector('#file-input')?.click();
+  if (action === 'scroll-to') document.querySelector(target.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (action === 'manual-add') {
     editing = { kind: 'draft', index: -1, record: {
       id: crypto.randomUUID(), fileName: 'Input manual', jenisDokumen: '', nomorPengajuan: '',
