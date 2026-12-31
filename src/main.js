@@ -102,7 +102,7 @@ function pad2(n) { return String(n).padStart(2, '0'); }
 
 const BC_COLORS = ['#7c3aed','#a855f7','#d94f9b','#f06bb0','#5b5bd6','#38b6d3','#8b5cf6','#ec4899'];
 function recordDate(r){ return r.tanggal || r.inputDate || ''; }
-function renderRadial(){
+function renderRadial(entrance=false){
   const groups=BC_TYPES.map((type,i)=>({type,count:records.filter(r=>r.jenisDokumen===type).length,color:BC_COLORS[i]}));
   const total=groups.reduce((a,g)=>a+g.count,0), max=Math.max(1,...groups.map(g=>g.count));
   const ticks=[]; let cursor=0;
@@ -111,22 +111,22 @@ function renderRadial(){
     for(let k=0;k<n && cursor<40;k++,cursor++){
       const a=(cursor/40)*Math.PI*2-Math.PI/2, len=28+(g.count/max)*42;
       const r1=94,r2=r1+len;
-      ticks.push(`<line x1="${150+Math.cos(a)*r1}" y1="${150+Math.sin(a)*r1}" x2="${150+Math.cos(a)*r2}" y2="${150+Math.sin(a)*r2}" stroke="${g.color}" stroke-width="15" stroke-linecap="round" opacity="${.55+.45*(g.count/max)}"><title>${g.type}: ${g.count} dokumen</title></line>`);
+      ticks.push(`<line class="radial-tick" pathLength="100" style="--tick-delay:${250+cursor*38}ms" x1="${150+Math.cos(a)*r1}" y1="${150+Math.sin(a)*r1}" x2="${150+Math.cos(a)*r2}" y2="${150+Math.sin(a)*r2}" stroke="${g.color}" stroke-width="15" stroke-linecap="round" opacity="${.55+.45*(g.count/max)}"><title>${g.type}: ${g.count} dokumen</title></line>`);
     }
   });
-  for(;cursor<40;cursor++){const a=(cursor/40)*Math.PI*2-Math.PI/2;ticks.push(`<line x1="${150+Math.cos(a)*94}" y1="${150+Math.sin(a)*94}" x2="${150+Math.cos(a)*126}" y2="${150+Math.sin(a)*126}" stroke="#eadfea" stroke-width="15" stroke-linecap="round"/>`)}
-  return `<article class="card radial-card">
-    <div class="card-head"><div><p class="eyebrow">SUMMARY</p><h2>Dokumen per jenis BC</h2></div><span class="saved-pill">${fmtNum(total)} tercatat</span></div>
+  for(;cursor<40;cursor++){const a=(cursor/40)*Math.PI*2-Math.PI/2;ticks.push(`<line class="radial-tick radial-tick-empty" pathLength="100" style="--tick-delay:${250+cursor*38}ms" x1="${150+Math.cos(a)*94}" y1="${150+Math.sin(a)*94}" x2="${150+Math.cos(a)*126}" y2="${150+Math.sin(a)*126}" stroke="#eadfea" stroke-width="15" stroke-linecap="round"/>`)}
+  return `<article class="card radial-card${entrance ? ' radial-animate' : ''}">
+    <div class="card-head"><div><p class="eyebrow">SUMMARY</p><h2>Dokumen per jenis BC</h2></div><span class="saved-pill"><span data-count="${total}" data-count-delay="250">0</span> tercatat</span></div>
     <div class="radial-wrap">
       <svg class="radial-chart" viewBox="0 0 300 300" role="img" aria-label="Chart radial dokumen per jenis BC">${ticks.join('')}
         <text x="150" y="139" text-anchor="middle" class="radial-label">SUMMARY</text>
-        <text x="150" y="178" text-anchor="middle" class="radial-total" data-count="${total}">${fmtNum(total)}</text>
+        <text x="150" y="178" text-anchor="middle" class="radial-total" data-count="${total}" data-count-delay="250">0</text>
       </svg>
-      <div class="radial-legend">${groups.map(g=>`<div><i style="background:${g.color}"></i><span>${g.type}</span><strong data-count="${g.count}">${fmtNum(g.count)}</strong><small data-count="${total?Math.round(g.count/total*100):0}" data-suffix="%">0%</small></div>`).join('')}</div>
+      <div class="radial-legend">${groups.map((g,i)=>`<div style="--legend-delay:${350+i*150}ms"><i style="background:${g.color}"></i><span>${g.type}</span><strong data-count="${g.count}" data-count-delay="${350+i*150}">0</strong><small data-count="${total?Math.round(g.count/total*100):0}" data-suffix="%" data-count-delay="${350+i*150}">0%</small></div>`).join('')}</div>
     </div>
   </article>`;
 }
-function renderActivity(){
+function renderActivity(entrance=false){
   const counts=new Map();
   records.forEach(r=>{const d=recordDate(r); if(d) counts.set(d,(counts.get(d)||0)+1)});
   const dates=[...counts.keys()].sort();
@@ -138,7 +138,7 @@ function renderActivity(){
   const month=sum(days.slice(-30)), prevMonth=sum(days.slice(-60,-30));
   const delta=(a,b)=>b?`${a>=b?'↑':'↓'} ${Math.abs(Math.round((a-b)/b*100))}%`:(a?'↑ 100%':'—');
   const fmtShort=(d)=>d.toLocaleDateString('id-ID',{day:'numeric',month:'short',year:'numeric'});
-  return `<article class="card activity-card">
+  return `<article class="card activity-card${entrance ? ' activity-animate' : ''}">
     <div class="activity-head">
       <div><p class="eyebrow">ACTIVITY TRACKER</p><h2>Aktivitas dokumen</h2><p>${fmtShort(days[0].date)} — ${fmtShort(days[83].date)} · berdasarkan tanggal dokumen</p></div>
       <div class="activity-totals">
@@ -147,38 +147,64 @@ function renderActivity(){
       </div>
     </div>
     <div class="heatmap" role="img" aria-label="Heatmap aktivitas dokumen 84 hari terakhir">
-      ${days.map(d=>{const level=d.count===0?0:Math.min(5,Math.ceil(d.count/max*5));return `<span class="heat level-${level}" title="${fmtShort(d.date)} · ${d.count} dokumen" ${d.count?`data-count="${d.count}"`:''}>${d.count||''}</span>`}).join('')}
+      ${days.map((d,i)=>{const level=d.count===0?0:Math.min(5,Math.ceil(d.count/max*5));return `<span class="heat level-${level}" style="--heat-delay:${450+i*11}ms" title="${fmtShort(d.date)} · ${d.count} dokumen" ${d.count?`data-count="${d.count}"`:''}>${d.count?0:''}</span>`}).join('')}
     </div>
     <div class="heat-scale"><span>Sedikit</span><i class="level-0"></i><i class="level-1"></i><i class="level-2"></i><i class="level-3"></i><i class="level-4"></i><i class="level-5"></i><span>Banyak</span><small>Arahkan kursor ke kotak untuk tanggal & jumlah</small></div>
   </article>`;
 }
 function renderStatusCard(byStatus){
   return `<article class="card status-card">
-    <div class="card-head"><div><p class="eyebrow">STATUS</p><h2>Alur dokumen</h2></div><span class="saved-pill">${records.length} tersimpan lokal</span></div>
+    <div class="card-head"><div><p class="eyebrow">STATUS</p><h2>Alur dokumen</h2></div><span class="saved-pill"><span data-count="${records.length}">0</span> tersimpan lokal</span></div>
     <div class="status-bars">${byStatus.map(({status,count})=>`
       <div class="status-row"><span class="status-name">${esc(status)}</span>
-      <div class="bar-track"><div class="bar-fill ${statusClass(status)}" style="width:${records.length?Math.max(count/records.length*100,count?10:0):0}%">${count?`<em>${count}</em>`:''}</div></div>
+      <div class="bar-track"><div class="bar-fill ${statusClass(status)}" style="width:${records.length?Math.max(count/records.length*100,count?10:0):0}%">${count?`<em data-count="${count}">0</em>`:''}</div></div>
       <span class="status-count" data-count="${records.length?Math.round(count/records.length*100):0}" data-suffix="%">0%</span></div>`).join('')}
     </div>
     <p class="status-note">Upload PDF, periksa hasil baca, simpan ke rekap, lalu export Excel. Semua diproses lokal di browser.</p>
   </article>`;
 }
 
-function animateCounts(){
+let countAnimationFrame = 0;
+function animateCounts(entrance = false){
+  cancelAnimationFrame(countAnimationFrame);
   const els=[...document.querySelectorAll('[data-count]')];
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches){
-    els.forEach(el=>{el.textContent=fmtNum(Number(el.dataset.count)||0)+(el.dataset.suffix||'')});return;
+  const finalText=(el)=>fmtNum(Number(el.dataset.count)||0)+(el.dataset.suffix||'');
+  // Reserve the final width up front so digits never push labels/buttons around.
+  els.forEach(el=>{
+    if(el instanceof HTMLElement){
+      el.style.minWidth=`${finalText(el).length}ch`;
+    }
+  });
+  if(!entrance || matchMedia('(prefers-reduced-motion: reduce)').matches){
+    els.forEach(el=>{el.textContent=finalText(el)});return;
   }
-  const duration=1900,start=performance.now();
+  // Start visibly from zero after the header reveal begins. Ease-in-out keeps
+  // movement perceptible through the whole two seconds (the old quartic
+  // ease-out reached ~94% in the first half, so it looked already finished).
+  const duration=2000, baseDelay=320;
+  els.forEach(el=>{el.textContent=`0${el.dataset.suffix||''}`;el.classList.add('is-counting')});
+  let start;
   const tick=(now)=>{
-    const t=Math.min(1,(now-start)/duration), eased=1-Math.pow(1-t,4);
+    if(start===undefined) start=now;
+    let done=true;
     els.forEach(el=>{
       const target=Number(el.dataset.count)||0;
-      el.textContent=fmtNum(Math.round(target*eased))+(el.dataset.suffix||'');
+      const delay=baseDelay+(Number(el.dataset.countDelay)||0);
+      const t=Math.min(1,Math.max(0,(now-start-delay)/(duration-delay)));
+      if(t<1) done=false;
+      const eased=t<.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
+      let shown=fmtNum(Math.round(target*eased));
+      // Reference feel: digits briefly scramble/blur, then settle exactly.
+      if(target>=10 && t>.04 && t<.86){
+        const scrambleChance=(1-t)*.32;
+        shown=shown.replace(/\d/g,(digit,index)=>index>0 && Math.random()<scrambleChance ? String(Math.floor(Math.random()*10)) : digit);
+      }
+      el.textContent=shown+(el.dataset.suffix||'');
+      if(t>=1) el.classList.remove('is-counting');
     });
-    if(t<1 && els[0]?.isConnected) requestAnimationFrame(tick);
+    if(!done && els[0]?.isConnected) countAnimationFrame=requestAnimationFrame(tick);
   };
-  requestAnimationFrame(tick);
+  countAnimationFrame=requestAnimationFrame(tick);
 }
 
 function render() {
@@ -234,9 +260,9 @@ function render() {
 
     <section class="bento">
       <div class="bento-main">
-        ${renderActivity()}
+        ${renderActivity(entrance)}
         <div class="summary-grid">
-          ${renderRadial()}
+          ${renderRadial(entrance)}
           ${renderStatusCard(byStatus)}
         </div>
       </div>
@@ -302,7 +328,7 @@ function render() {
   <div id="processing" class="processing" hidden><div class="spinner"></div><strong id="processing-text">Membaca PDF...</strong><span>Data tidak dikirim ke server.</span></div>`;
 
   bindEvents();
-  animateCounts();
+  animateCounts(entrance);
   hasRendered = true;
 }
 
