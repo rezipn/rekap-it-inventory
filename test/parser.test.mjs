@@ -112,3 +112,54 @@ const exported = JSON.stringify(exportRows([base]));
 assert.ok(!exported.match(/T-SHIRT|KAOS-01|Nama Barang|Kode Barang/));
 assert.ok(!exported.match(/Jumlah|Satuan|Harga|Berat|Volume/i));
 console.log('Excel export test PASS');
+
+import { attachSupportingRows, parseImportRows, summarizeImport } from '../src/importer.js';
+let importId = 0;
+const imported = parseImportRows([
+  ['No Pendaftaran', 'Status', 'Jenis Dokumen', 'Due date', 'Notes', 'Nomor Pengajuan', 'Asal (Nama Pengirim)', 'Tujuan (Nama Penerima)', 'Input Date'],
+  ['001234', '', '2.3', '02/01/2026', '', '000023CONTOH', 'PT CONTOH ASAL', '', ''],
+  ['', '', '', '', '', '', '', '', ''],
+  ['654321', 'Completed', 'BC 4.1', '2026-01-03', 'Catatan contoh', '000041CONTOH', '', 'PT CONTOH TUJUAN', '04-01-2026'],
+], 'it-inventory.xlsx', () => `import-${++importId}`);
+assert.equal(imported.records.length, 2);
+assert.equal(imported.skippedEmpty, 1);
+assert.equal(imported.records[0].nomorPendaftaran, '001234');
+assert.equal(imported.records[0].status, '');
+assert.equal(imported.records[0].jenisDokumen, 'BC 2.3');
+assert.equal(imported.records[0].tanggal, '2026-01-02');
+assert.equal(imported.records[0].penerima, '');
+assert.equal(imported.records[0].inputDate, '');
+assert.equal(imported.records[0].valuta, '');
+assert.equal(imported.records[0].kurs, '');
+assert.equal(imported.records[1].status, 'Completed');
+assert.equal(imported.records[1].inputDate, '2026-01-04');
+
+const ownExport = parseImportRows([
+  ['No Pendaftaran', 'Status', 'Jenis Dokumen', 'Due date', 'Notes', 'Nomor Pengajuan', 'Asal (Nama Pengirim)', 'Tujuan (Nama Penerima)', 'Input Date', 'Valuta', 'Kurs', 'Invoice', 'Packing List', 'Kontrak', 'AWB', 'Persetujuan Menerima Subkontrak dari TLDDP'],
+  ['111111', 'In progress', 'BC 3.0', '2026-02-01', '', '000030CONTOH', 'PT ASAL', 'PT TUJUAN', '', '', '', 'INV-1', '', '', '', ''],
+], 'export-sendiri.xlsx', () => `import-${++importId}`);
+assert.equal(ownExport.records[0].invoice, 'INV-1');
+assert.equal(ownExport.records[0].valuta, '');
+assert.equal(ownExport.records[0].kurs, '');
+assert.equal(ownExport.records[0].awb, '');
+
+attachSupportingRows(ownExport.records, [
+  ['Jenis Dokumen BC', 'No Pendaftaran', 'Nomor Pengajuan', 'Jenis Dokumen Pelengkap', 'Nomor', 'Tanggal'],
+  ['BC 3.0', '111111', '000030CONTOH', 'INVOICE', 'INV-1', '01/02/2026'],
+]);
+assert.deepEqual(ownExport.records[0].dokumenLain, [{ jenis: 'INVOICE', nomor: 'INV-1', tanggal: '2026-02-01' }]);
+
+const summary = summarizeImport(imported.records, [
+  { id: 'lama', nomorPengajuan: '000023CONTOH', jenisDokumen: 'BC 2.3', nomorPendaftaran: '001234' },
+]);
+assert.deepEqual(summary, { total: 2, duplicates: 1, fresh: 1 });
+console.log('Import Excel/CSV test PASS');
+
+const sheetDates = parseImportRows([
+  ['No Pendaftaran', 'Status', 'Jenis Dokumen', 'Due date', 'Notes', 'Nomor Pengajuan', 'Asal (Nama Pengirim)', 'Tujuan (Nama Penerima)', 'Input Date'],
+  ['222222', '', 'BC 4.0', '12/31/2026', '', '', '', '', '1/2/2026'],
+], 'google-sheet.xlsx', () => `import-${++importId}`);
+assert.equal(sheetDates.records[0].tanggal, '2026-12-31');
+assert.equal(sheetDates.records[0].inputDate, '2026-01-02');
+assert.equal(sheetDates.records[0].status, '');
+console.log('Import date-order test PASS');

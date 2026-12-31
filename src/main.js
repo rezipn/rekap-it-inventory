@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { extractPdfPages } from './pdfText.js';
 import { parseCeisaText, parseNumber } from './parser.js';
 import { createWorkbook, exportRows } from './exporter.js';
+import { attachSupportingRows, findDuplicate, parseImportRows, summarizeImport } from './importer.js';
 import '@fontsource/poppins/300.css';
 import '@fontsource/poppins/400.css';
 import '@fontsource/poppins/500.css';
@@ -27,6 +28,7 @@ let records = loadRecords();
 let drafts = [];
 let editing = null;
 let detailId = null;
+let importPreview = null;
 let filters = { q: '', jenis: '', status: '', from: '', to: '' };
 let toastTimer;
 let hasRendered = false;
@@ -68,7 +70,11 @@ function fmtNum(value, digits = 0) {
 }
 
 function statusClass(status) {
-  return status.toLowerCase().replaceAll(' ', '-');
+  return String(status || 'kosong').toLowerCase().replaceAll(' ', '-');
+}
+
+function statusLabel(status) {
+  return status || '-';
 }
 
 function filteredRecords() {
@@ -89,10 +95,7 @@ function filteredRecords() {
 }
 
 function duplicateOf(record, excludeId = '') {
-  return records.find((r) => r.id !== excludeId && (
-    (record.nomorPengajuan && r.nomorPengajuan === record.nomorPengajuan) ||
-    (record.nomorPendaftaran && r.nomorPendaftaran === record.nomorPendaftaran && r.jenisDokumen === record.jenisDokumen)
-  ));
+  return findDuplicate({ ...record, id: excludeId || record.id }, records);
 }
 
 function pad2(n) { return String(n).padStart(2, '0'); }
@@ -143,6 +146,7 @@ function render() {
       </div>
       <div class="head-actions">
         <button class="btn ghost pill" data-action="manual-add">Input manual&ensp;＋</button>
+        <button class="btn ghost pill" data-action="choose-import">Import Excel/CSV</button>
         <button class="btn dark pill" data-action="choose-files">Upload PDF&ensp;＋</button>
       </div>
     </section>
@@ -214,7 +218,7 @@ function render() {
             <button class="recent-item" data-action="detail" data-id="${r.id}">
               <span class="recent-thumb thumb-${i % 3}"></span>
               <span class="recent-text"><strong>${esc(r.jenisDokumen || 'BC')} · ${esc(r.nomorPendaftaran || '-')}</strong><small>${esc(r.penerima || r.pengirim || '-')} · ${fmtDate(r.tanggal)}</small></span>
-              <span class="status ${statusClass(r.status)}">${esc(r.status)}</span>
+              <span class="status ${statusClass(r.status)}">${esc(statusLabel(r.status))}</span>
             </button>`).join('')}</div>`
           : `<div class="recent-empty"><span class="recent-thumb thumb-0"></span><p>Belum ada dokumen. Upload PDF pertama untuk mulai membuat rekap.</p></div>`}
         </article>
@@ -227,6 +231,8 @@ function render() {
       <div class="panel-head">
         <div><p class="eyebrow">REKAP</p><h2>Dokumen tersimpan</h2><p>${list.length} dari ${records.length} dokumen ditampilkan</p></div>
         <div class="export-actions">
+          <input id="import-input" type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden>
+          <button class="btn ghost pill" data-action="choose-import">⬆ Import Excel/CSV</button>
           <button class="btn ghost pill" data-action="export-csv" ${list.length ? '' : 'disabled'}>Export CSV</button>
           <button class="btn dark pill" data-action="export-excel" ${list.length ? '' : 'disabled'}>⬇ Export Excel</button>
         </div>
@@ -245,6 +251,7 @@ function render() {
     <footer>Data rekap hanya tersimpan di browser/perangkat ini. Export Excel berkala untuk backup. Website ini tidak menulis ke Google Sheet.</footer>
   </div>
 
+  ${importPreview ? renderImportPreview() : ''}
   ${detail ? renderDetail(detail) : ''}
   ${editing ? renderEditor(editing.record) : ''}
   <div id="toast" class="toast" role="status"></div>
@@ -272,7 +279,7 @@ function renderTable(list) {
       <td><span class="bc-badge">${esc(r.jenisDokumen || '-')}</span><strong class="mono">${esc(r.nomorPendaftaran || '-')}</strong><small class="mono break">${esc(r.nomorPengajuan || '-')}</small></td>
       <td><strong>${esc(r.pengirim || '-')}</strong><small>→ ${esc(r.penerima || '-')}</small></td>
       <td><strong class="mono break">${esc(r.invoice || '-')}</strong><small>Invoice${r.packingList ? ` · PL ${esc(r.packingList)}` : ''}${r.awb ? ` · AWB ${esc(r.awb)}` : ''}</small></td>
-      <td><span class="status ${statusClass(r.status)}">${esc(r.status)}</span>${r.notes ? `<small>${esc(r.notes)}</small>` : ''}</td>
+      <td><span class="status ${statusClass(r.status)}">${esc(statusLabel(r.status))}</span>${r.notes ? `<small>${esc(r.notes)}</small>` : ''}</td>
       <td><div class="row-actions">
         <button title="Detail" data-action="detail" data-id="${r.id}">◉</button>
         <button title="Edit" data-action="edit" data-id="${r.id}">✎</button>
@@ -347,7 +354,7 @@ function renderEditor(record) {
             ${f('Nomor Pendaftaran', 'nomorPendaftaran', record.nomorPendaftaran, 'required autocomplete="off"')}
             ${f('Nomor Pengajuan', 'nomorPengajuan', record.nomorPengajuan, 'autocomplete="off"')}
             ${f('Tanggal', 'tanggal', record.tanggal, 'type="date"')}
-            <label class="form-field"><span>Status</span><select name="status">${STATUSES.map((status) => `<option ${record.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></label>
+            <label class="form-field"><span>Status</span><select name="status"><option value="" ${!record.status ? 'selected' : ''}>Kosong</option>${STATUSES.map((status) => `<option ${record.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></label>
             ${field('Input date', 'inputDate', record.inputDate, 'type="date"')}
           </div>
         </section>
@@ -358,7 +365,7 @@ function renderEditor(record) {
             ${f('Pengusaha TPB / Pengirim', 'pengirim', record.pengirim)}
             ${f('Penerima barang', 'penerima', record.penerima)}
             ${f('Valuta', 'valuta', record.valuta, 'maxlength="3" placeholder="IDR / USD"')}
-            ${field('Kurs', 'kurs', record.kurs || '', 'inputmode="decimal" placeholder="Kosong bila tidak ada"')}
+            ${field('Kurs', 'kurs', record.kurs ?? '', 'inputmode="decimal" placeholder="Kosong bila tidak ada"')}
           </div>
         </section>
 
@@ -388,6 +395,44 @@ function renderEditor(record) {
   </div>`;
 }
 
+function renderImportPreview() {
+  const summary = summarizeImport(importPreview.records, records);
+  return `<div class="modal-backdrop" data-action="close-import-backdrop">
+    <section class="modal import-modal" role="dialog" aria-modal="true" aria-label="Preview import Excel atau CSV">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">IMPORT EXCEL / CSV</p>
+          <h2>Preview sebelum disimpan</h2>
+          <p class="modal-file">${esc(importPreview.fileName)} · sheet ${esc(importPreview.sheetName)}</p>
+        </div>
+        <button class="icon-btn" data-action="close-import" aria-label="Tutup">×</button>
+      </div>
+      <div class="import-stats">
+        <div><strong>${fmtNum(summary.total)}</strong><span>baris terbaca</span></div>
+        <div><strong>${fmtNum(summary.fresh)}</strong><span>data baru</span></div>
+        <div><strong>${fmtNum(summary.duplicates)}</strong><span>kemungkinan duplikat</span></div>
+        <div><strong>${fmtNum(importPreview.skippedEmpty)}</strong><span>baris kosong dilewati</span></div>
+      </div>
+      <p class="import-note">Field yang kosong di file tetap kosong. Website tidak mengisi status, tanggal, valuta, atau data lain dengan tebakan/default.</p>
+      <fieldset class="import-choice">
+        <legend>Kalau ada duplikat</legend>
+        <label>
+          <input type="radio" name="import-duplicate-mode" value="replace" ${importPreview.mode === 'replace' ? 'checked' : ''}>
+          <span><strong>Ganti data lama</strong><small>Data lama diperbarui memakai baris dari file import.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="import-duplicate-mode" value="add" ${importPreview.mode === 'add' ? 'checked' : ''}>
+          <span><strong>Tambah sebagai data terpisah</strong><small>Duplikat tetap disimpan, data lama tidak berubah.</small></span>
+        </label>
+      </fieldset>
+      <div class="modal-actions">
+        <button class="btn ghost" data-action="close-import">Batal</button>
+        <button class="btn primary" data-action="confirm-import" ${summary.total ? '' : 'disabled'}>Import ${fmtNum(summary.total)} baris</button>
+      </div>
+    </section>
+  </div>`;
+}
+
 function renderDetail(r) {
   const docs = [
     ['Invoice', r.invoice], ['Packing List', r.packingList], ['Kontrak', r.kontrak],
@@ -398,7 +443,7 @@ function renderDetail(r) {
       <div class="modal-head"><div><p class="eyebrow">DETAIL DOKUMEN</p><h2>${esc(r.jenisDokumen || 'Jenis tidak terbaca')} · ${esc(r.nomorPendaftaran || '-')}</h2></div>
       <button class="icon-btn" data-action="close-detail" aria-label="Tutup">×</button></div>
       <div class="detail-hero">
-        <span class="status ${statusClass(r.status)}">${esc(r.status)}</span>
+        <span class="status ${statusClass(r.status)}">${esc(statusLabel(r.status))}</span>
         <strong>${esc(r.jenisDokumen || 'BC')} · ${esc(r.nomorPendaftaran || '-')}</strong>
         <span>${fmtDate(r.tanggal)} · ${esc(r.valuta || '-')} ${r.kurs ? `· Kurs ${fmtNum(r.kurs, 2)}` : ''}</span>
       </div>
@@ -663,6 +708,7 @@ function bindEvents() {
   enhanceControls();
   const input = document.querySelector('#file-input');
   input?.addEventListener('change', () => handleFiles([...input.files]));
+  document.querySelector('#import-input')?.addEventListener('change', (event) => handleImportFile(event.target.files?.[0]));
   const dz = document.querySelector('#dropzone');
   ['dragenter', 'dragover'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.add('drag'); }));
   ['dragleave', 'drop'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.remove('drag'); }));
@@ -746,8 +792,8 @@ function collectEditor(form) {
     jenisDokumen: get('jenisDokumen'), nomorPendaftaran: get('nomorPendaftaran'),
     nomorPengajuan: get('nomorPengajuan'), tanggal: get('tanggal'),
     pengirim: get('pengirim'), penerima: get('penerima'),
-    valuta: get('valuta').toUpperCase(), kurs: parseNumber(get('kurs')),
-    status: get('status'), inputDate: get('inputDate') || new Date().toISOString().slice(0, 10),
+    valuta: get('valuta').toUpperCase(), kurs: get('kurs') ? parseNumber(get('kurs')) : '',
+    status: get('status'), inputDate: get('inputDate'),
     invoice: get('invoice'), packingList: get('packingList'), kontrak: get('kontrak'),
     awb: get('awb'), persetujuanTlddp: get('persetujuanTlddp'), notes: get('notes'),
     dokumenLain,
@@ -780,6 +826,80 @@ function saveEditor(event) {
   editing = null;
   saveRecords();
   render();
+}
+
+async function handleImportFile(file) {
+  if (!file) return;
+  const overlay = document.querySelector('#processing');
+  const label = document.querySelector('#processing-text');
+  overlay.hidden = false;
+  label.textContent = `Membaca file import: ${file.name}`;
+  try {
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+    const sheetRows = workbook.SheetNames.map((sheetName) => ({
+      sheetName,
+      rows: XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+        header: 1,
+        defval: '',
+        raw: true,
+        blankrows: true,
+      }),
+    }));
+    const preferred = sheetRows.find(({ sheetName }) => /it inventory|rekap/i.test(sheetName));
+    let parsed = null;
+    let chosen = null;
+    for (const candidate of [preferred, ...sheetRows].filter(Boolean)) {
+      try {
+        parsed = parseImportRows(candidate.rows, file.name);
+        chosen = candidate;
+        break;
+      } catch {
+        // Try the next sheet; supporting-document sheets do not contain the main header.
+      }
+    }
+    if (!parsed || !chosen) {
+      throw new Error('Header IT Inventory tidak ditemukan di file ini.');
+    }
+    const supporting = sheetRows.find(({ sheetName }) => /dokumen pelengkap/i.test(sheetName));
+    if (supporting) attachSupportingRows(parsed.records, supporting.rows);
+    importPreview = {
+      fileName: file.name,
+      sheetName: chosen.sheetName,
+      records: parsed.records,
+      skippedEmpty: parsed.skippedEmpty,
+      mode: 'replace',
+    };
+    overlay.hidden = true;
+    render();
+  } catch (error) {
+    console.error(error);
+    overlay.hidden = true;
+    toast(error?.message || 'File import gagal dibaca. Pastikan formatnya Excel/CSV dengan header IT Inventory.');
+  }
+}
+
+function confirmImport() {
+  if (!importPreview) return;
+  const mode = document.querySelector('input[name="import-duplicate-mode"]:checked')?.value || importPreview.mode;
+  let added = 0;
+  let replaced = 0;
+  importPreview.records.forEach((record) => {
+    const duplicate = mode === 'replace' ? findDuplicate(record, records) : null;
+    if (duplicate) {
+      records = records.map((candidate) => candidate.id === duplicate.id
+        ? { ...record, id: duplicate.id }
+        : candidate);
+      replaced += 1;
+    } else {
+      records.unshift(record);
+      added += 1;
+    }
+  });
+  importPreview = null;
+  saveRecords();
+  render();
+  document.querySelector('#panel-dokumen')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  toast(`Import selesai: ${added} ditambah, ${replaced} duplikat diganti.`);
 }
 
 function exportExcel() {
@@ -820,6 +940,9 @@ document.addEventListener('click', (event) => {
   const index = Number(target.dataset.index);
 
   if (action === 'choose-files') document.querySelector('#file-input')?.click();
+  if (action === 'choose-import') document.querySelector('#import-input')?.click();
+  if (action === 'close-import' || (action === 'close-import-backdrop' && event.target === target)) { importPreview = null; render(); }
+  if (action === 'confirm-import') confirmImport();
   if (action === 'scroll-to') document.querySelector(target.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (action === 'manual-add') {
     editing = { kind: 'draft', index: -1, record: {
@@ -879,7 +1002,7 @@ document.addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (document.querySelector('.custom-control.open')) { closeCustomMenus(); return; }
-    editing = null; detailId = null; render();
+    editing = null; detailId = null; importPreview = null; render();
   }
 });
 

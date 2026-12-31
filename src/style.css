@@ -670,3 +670,47 @@ footer { color: var(--muted); text-align: center; padding: 20px 0 8px; font-size
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Import Excel / CSV ---------- */
+.status.kosong { background: #f1e7ef; color: var(--muted); }
+.import-modal { width: min(760px, 100%); }
+.import-stats {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+}
+.import-stats div {
+  padding: 18px; border: 1px solid var(--line); border-radius: 20px;
+  background: linear-gradient(180deg, #fff, #fff3f9);
+}
+.import-stats strong { display: block; font-size: 34px; font-weight: 600; line-height: 1; letter-spacing: -.04em; }
+.import-stats span { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.import-note {
+  margin: 16px 0; padding: 14px 16px; border: 1px solid #efc9de; border-radius: 18px;
+  background: var(--pink-soft); color: var(--pink-deep); font-size: 13px; line-height: 1.6;
+}
+.import-choice {
+  display: grid; gap: 10px; margin: 0; padding: 18px;
+  border: 1px solid var(--line); border-radius: 22px; background: var(--card);
+}
+.import-choice legend { padding: 0 8px; font-size: 13px; font-weight: 700; }
+.import-choice label {
+  display: flex; gap: 12px; align-items: flex-start; padding: 14px;
+  border: 1px solid var(--line); border-radius: 17px; background: #fff; cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, transform .18s ease;
+}
+.import-choice label:hover { border-color: #e7b8d2; background: #fffafd; transform: translateY(-1px); }
+.import-choice label:has(input:checked) {
+  border-color: var(--pink-strong); background: #fff0f7;
+  box-shadow: 0 0 0 3px rgba(240, 107, 176, .18);
+}
+.import-choice input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--pink-strong); }
+.import-choice strong, .import-choice small { display: block; }
+.import-choice strong { font-size: 13.5px; }
+.import-choice small { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .export-actions { grid-template-columns: 1fr 1fr; }
+  .export-actions .btn:first-of-type { grid-column: 1 / -1; }
+  .import-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .import-stats div { padding: 15px; }
+  .import-stats strong { font-size: 29px; }
+  .import-choice { padding: 14px; }
+}
