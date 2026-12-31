@@ -10,6 +10,7 @@
     "test": "node test/parser.test.mjs"
   },
   "dependencies": {
+    "@fontsource/poppins": "5.2.6",
     "pdfjs-dist": "^4.10.38",
     "xlsx": "^0.18.5"
   },
