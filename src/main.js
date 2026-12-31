@@ -166,12 +166,12 @@ function render() {
         </div>
       </div>
       <div class="filters">
-        <label class="search"><span>⌕</span><input id="filter-q" placeholder="Cari nomor, perusahaan, invoice..." value="${esc(filters.q)}"></label>
-        <select id="filter-jenis"><option value="">Semua jenis BC</option>${BC_TYPES.map((t) => `<option ${filters.jenis === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <select id="filter-status"><option value="">Semua status</option>${STATUSES.map((s) => `<option ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
-        <label>Tanggal dari<input id="filter-from" type="date" value="${esc(filters.from)}"></label>
-        <label>sampai<input id="filter-to" type="date" value="${esc(filters.to)}"></label>
-        <button class="btn ghost" data-action="reset-filter">Reset</button>
+        <label class="filter-field search"><span class="filter-label">Pencarian</span><span class="search-control"><svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg><input id="filter-q" placeholder="Cari nomor, perusahaan, invoice..." value="${esc(filters.q)}"></span></label>
+        <label class="filter-field"><span class="filter-label">Jenis dokumen</span><select id="filter-jenis"><option value="">Semua jenis BC</option>${BC_TYPES.map((t) => `<option ${filters.jenis === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label class="filter-field"><span class="filter-label">Status</span><select id="filter-status"><option value="">Semua status</option>${STATUSES.map((s) => `<option ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+        <label class="filter-field"><span class="filter-label">Tanggal dari</span><input id="filter-from" type="date" value="${esc(filters.from)}"></label>
+        <label class="filter-field"><span class="filter-label">Sampai</span><input id="filter-to" type="date" value="${esc(filters.to)}"></label>
+        <div class="filter-field filter-action"><span class="filter-label" aria-hidden="true">&nbsp;</span><button class="btn ghost" data-action="reset-filter">Reset</button></div>
       </div>
       ${list.length ? renderTable(list) : renderEmpty()}
     </section>
