@@ -11,9 +11,11 @@ import '@fontsource/poppins/600.css';
 import '@fontsource/poppins/700.css';
 import '@fontsource/poppins/800.css';
 import { BACKGROUND_IMAGE } from './background.js';
+import { PAGE_BACKGROUND_IMAGE } from './pageBackground.js';
 import './style.css';
 
 document.documentElement.style.setProperty('--bg-image', `url("${BACKGROUND_IMAGE}")`);
+document.documentElement.style.setProperty('--page-bg-image', `url("${PAGE_BACKGROUND_IMAGE}")`);
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
