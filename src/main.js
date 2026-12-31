@@ -150,7 +150,7 @@ function render() {
             <h2>Alur dokumen</h2>
             <div class="legend">
               <span><i class="dot black"></i>Completed</span>
-              <span><i class="dot lime"></i>Berjalan</span>
+              <span><i class="dot pink"></i>Berjalan</span>
               <span><i class="dot hatch"></i>Belum mulai</span>
               <span class="saved-pill">✦ ${records.length} dokumen tersimpan lokal</span>
             </div>
@@ -177,7 +177,7 @@ function render() {
           <article class="card mini-card">
             <div class="mini-head"><h3>Dokumen bulan ini</h3><span class="mini-arrow">↗</span></div>
             <strong class="mini-num">${fmtNum(thisMonth)}</strong>
-            <div class="mini-meter lime"><i style="width:${records.length ? thisMonth / records.length * 100 : 0}%"></i></div>
+            <div class="mini-meter pink"><i style="width:${records.length ? thisMonth / records.length * 100 : 0}%"></i></div>
             <small>berdasarkan tanggal dokumen</small>
           </article>
           <article class="card mini-card">
@@ -416,7 +416,207 @@ function renderDetail(r) {
   </div>`;
 }
 
+const MONTHS_ID = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+const DAYS_ID = ['Sen','Sel','Rab','Kam','Jum','Sab','Min'];
+
+function closeCustomMenus(except = null) {
+  document.querySelectorAll('.custom-control.open').forEach((control) => {
+    if (control === except) return;
+    control.classList.remove('open');
+    control.querySelector('.custom-trigger')?.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function positionCustomMenu(control) {
+  const menu = control.querySelector('.custom-menu');
+  if (!menu) return;
+  menu.classList.remove('align-right');
+  const rect = control.getBoundingClientRect();
+  const width = Math.max(rect.width, control.classList.contains('custom-date') ? 292 : 220);
+  if (rect.left + width > window.innerWidth - 12) menu.classList.add('align-right');
+}
+
+function toggleCustomMenu(control) {
+  const willOpen = !control.classList.contains('open');
+  closeCustomMenus(control);
+  control.classList.toggle('open', willOpen);
+  control.querySelector('.custom-trigger')?.setAttribute('aria-expanded', String(willOpen));
+  if (willOpen) positionCustomMenu(control);
+}
+
+function makeCustomShell(control, kind, label, icon) {
+  const wrapper = document.createElement('span');
+  wrapper.className = `custom-control ${kind}`;
+  control.before(wrapper);
+  wrapper.append(control);
+  control.classList.add('native-control-hidden');
+  control.tabIndex = -1;
+  control.setAttribute('aria-hidden', 'true');
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'custom-trigger';
+  trigger.setAttribute('aria-haspopup', kind === 'custom-date' ? 'dialog' : 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.innerHTML = `<span class="custom-value"></span><span class="custom-icon" aria-hidden="true">${icon}</span>`;
+  const menu = document.createElement('span');
+  menu.className = 'custom-menu';
+  wrapper.append(trigger, menu);
+  trigger.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleCustomMenu(wrapper);
+  });
+  menu.addEventListener('click', (event) => event.stopPropagation());
+  return { wrapper, trigger, menu, valueEl: trigger.querySelector('.custom-value') };
+}
+
+function enhanceSelects() {
+  document.querySelectorAll('select:not([data-customized])').forEach((select) => {
+    select.dataset.customized = 'true';
+    if (select.required) {
+      select.dataset.required = 'true';
+      select.required = false;
+    }
+    const { wrapper, menu, valueEl } = makeCustomShell(select, 'custom-select', '', '⌄');
+    const sync = () => {
+      const selected = select.selectedOptions[0];
+      valueEl.textContent = selected?.textContent || 'Pilih';
+      valueEl.classList.toggle('is-placeholder', !select.value);
+      menu.querySelectorAll('.custom-option').forEach((option) => {
+        const active = option.dataset.value === select.value;
+        option.classList.toggle('selected', active);
+        option.setAttribute('aria-selected', String(active));
+      });
+    };
+    menu.setAttribute('role', 'listbox');
+    [...select.options].forEach((option) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'custom-option';
+      item.dataset.value = option.value;
+      item.setAttribute('role', 'option');
+      item.innerHTML = `<span>${esc(option.textContent)}</span><i aria-hidden="true">✓</i>`;
+      item.addEventListener('click', (event) => {
+        event.preventDefault();
+        select.value = option.value;
+        sync();
+        closeCustomMenus();
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      menu.append(item);
+    });
+    select.addEventListener('change', sync);
+    sync();
+    wrapper.dataset.controlName = select.name || select.id || '';
+  });
+}
+
+function isoDate(year, month, day) {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function enhanceDates() {
+  document.querySelectorAll('input[type="date"]:not([data-customized])').forEach((input) => {
+    input.dataset.customized = 'true';
+    const { wrapper, menu, valueEl } = makeCustomShell(input, 'custom-date', '', '▦');
+    let view = input.value ? new Date(`${input.value}T00:00:00`) : new Date();
+    let mode = 'days';
+    const syncLabel = () => {
+      valueEl.textContent = input.value ? fmtDate(input.value) : 'dd/mm/yyyy';
+      valueEl.classList.toggle('is-placeholder', !input.value);
+    };
+    const choose = (value) => {
+      input.value = value;
+      if (value) view = new Date(`${value}T00:00:00`);
+      syncLabel();
+      renderCalendar();
+      closeCustomMenus();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const renderCalendar = () => {
+      const year = view.getFullYear();
+      const month = view.getMonth();
+      if (mode === 'months') {
+        menu.innerHTML = `
+          <span class="calendar-head">
+            <button type="button" data-cal="prev-year" aria-label="Tahun sebelumnya">‹</button>
+            <button type="button" class="calendar-title" data-cal="days">${year}</button>
+            <button type="button" data-cal="next-year" aria-label="Tahun berikutnya">›</button>
+          </span>
+          <span class="month-grid">${MONTHS_ID.map((name, i) => `<button type="button" data-month="${i}" class="${i === month ? 'selected' : ''}">${name.slice(0, 3)}</button>`).join('')}</span>`;
+      } else {
+        const first = new Date(year, month, 1);
+        const startOffset = (first.getDay() + 6) % 7;
+        const start = new Date(year, month, 1 - startOffset);
+        const today = new Date();
+        const todayIso = isoDate(today.getFullYear(), today.getMonth(), today.getDate());
+        const cells = Array.from({ length: 42 }, (_, i) => {
+          const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+          const value = isoDate(date.getFullYear(), date.getMonth(), date.getDate());
+          const classes = [
+            date.getMonth() !== month ? 'outside' : '',
+            value === input.value ? 'selected' : '',
+            value === todayIso ? 'today' : '',
+          ].filter(Boolean).join(' ');
+          return `<button type="button" data-date="${value}" class="${classes}">${date.getDate()}</button>`;
+        }).join('');
+        menu.innerHTML = `
+          <span class="calendar-head">
+            <button type="button" data-cal="prev" aria-label="Bulan sebelumnya">‹</button>
+            <button type="button" class="calendar-title" data-cal="months">${MONTHS_ID[month]} ${year}</button>
+            <button type="button" data-cal="next" aria-label="Bulan berikutnya">›</button>
+          </span>
+          <span class="calendar-weekdays">${DAYS_ID.map((d) => `<i>${d}</i>`).join('')}</span>
+          <span class="calendar-grid">${cells}</span>
+          <span class="calendar-foot">
+            <button type="button" data-cal="clear">Hapus</button>
+            <button type="button" data-cal="today">Hari ini</button>
+          </span>`;
+      }
+      menu.querySelectorAll('[data-cal]').forEach((button) => button.addEventListener('click', (event) => {
+        event.preventDefault();
+        const action = button.dataset.cal;
+        if (action === 'prev') view = new Date(year, month - 1, 1);
+        if (action === 'next') view = new Date(year, month + 1, 1);
+        if (action === 'prev-year') view = new Date(year - 1, month, 1);
+        if (action === 'next-year') view = new Date(year + 1, month, 1);
+        if (action === 'months') mode = 'months';
+        if (action === 'days') mode = 'days';
+        if (action === 'clear') return choose('');
+        if (action === 'today') {
+          const now = new Date();
+          return choose(isoDate(now.getFullYear(), now.getMonth(), now.getDate()));
+        }
+        renderCalendar();
+        positionCustomMenu(wrapper);
+      }));
+      menu.querySelectorAll('[data-month]').forEach((button) => button.addEventListener('click', (event) => {
+        event.preventDefault();
+        view = new Date(year, Number(button.dataset.month), 1);
+        mode = 'days';
+        renderCalendar();
+      }));
+      menu.querySelectorAll('[data-date]').forEach((button) => button.addEventListener('click', (event) => {
+        event.preventDefault();
+        choose(button.dataset.date);
+      }));
+    };
+    syncLabel();
+    renderCalendar();
+    wrapper.dataset.controlName = input.name || input.id || '';
+  });
+}
+
+function enhanceControls() {
+  enhanceSelects();
+  enhanceDates();
+}
+
+
 function bindEvents() {
+  enhanceControls();
   const input = document.querySelector('#file-input');
   input?.addEventListener('change', () => handleFiles([...input.files]));
   const dz = document.querySelector('#dropzone');
@@ -495,6 +695,13 @@ function collectEditor(form) {
 function saveEditor(event) {
   event.preventDefault();
   const record = collectEditor(event.currentTarget);
+  if (!record.jenisDokumen) {
+    toast('Pilih jenis dokumen dulu ya.');
+    const control = event.currentTarget.querySelector('[name="jenisDokumen"]')?.closest('.custom-control');
+    control?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (control) toggleCustomMenu(control);
+    return;
+  }
   if (editing.kind === 'draft') {
     const dup = duplicateOf(record);
     if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) return;
@@ -542,6 +749,7 @@ function toast(message) {
 }
 
 document.addEventListener('click', (event) => {
+  if (!event.target.closest('.custom-control')) closeCustomMenus();
   const target = event.target.closest('[data-action]');
   if (!target) return;
   const action = target.dataset.action;
@@ -606,7 +814,10 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') { editing = null; detailId = null; render(); }
+  if (event.key === 'Escape') {
+    if (document.querySelector('.custom-control.open')) { closeCustomMenus(); return; }
+    editing = null; detailId = null; render();
+  }
 });
 
 render();
