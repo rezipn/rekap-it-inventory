@@ -20,11 +20,6 @@ const SUPPORTING_TYPES = [
   'PO',
   ...BC_TYPES.map((t) => `BC ${t}`),
 ];
-const UNITS = [
-  'PCE (PIECE)', 'PIECE', 'PCS', 'PCE', 'KGM', 'KG', 'LTR', 'LITER', 'MTR', 'METER',
-  'YARD', 'SET', 'DOZ', 'BOX', 'CTN', 'CARTON', 'PACKAGE', 'PACK', 'ROLL', 'SHEET',
-  'BTL', 'CAN', 'DRM', 'UNIT', 'PASANG', 'LEMBAR', 'BATANG', 'M2', 'M3', 'TNE', 'TON',
-];
 const MONTHS = {
   januari: '01', jan: '01', februari: '02', feb: '02', maret: '03', mar: '03',
   april: '04', apr: '04', mei: '05', juni: '06', jun: '06', juli: '07', jul: '07',
@@ -256,108 +251,6 @@ function parseSupportingDocs(pages, fullText, lines) {
   };
 }
 
-function unitRegex() {
-  return UNITS.map((u) => u.replace(/[()]/g, '\\$&')).join('|');
-}
-
-function parseGoods(pages) {
-  const goods = [];
-  const push = (item) => {
-    const normalized = {
-      jumlah: Number(item.jumlah) || 0,
-      satuan: clean(item.satuan).toUpperCase(),
-      beratBersih: Number(item.beratBersih) || 0,
-      volume: Number(item.volume) || 0,
-      harga: Number(item.harga) || 0,
-    };
-    if (normalized.jumlah || normalized.harga) goods.push(normalized);
-  };
-
-  for (const page of pages) {
-    if (/KONVERSI PEMAKAIAN BAHAN/i.test(page.text)) continue;
-    const lines = page.lines;
-    const starts = [];
-    lines.forEach((line, i) => {
-      if (/^\d+\s+-\s*(Pos Tarif\/HS|Kode Barang|Uraian|Nama Barang)\b/i.test(line)
-        || /^\d+\s*[.)]\s*(?:Pos Tarif\/HS|Kode Barang|Uraian Barang|Nama Barang)\b/i.test(line)) starts.push(i);
-    });
-    starts.forEach((start, idx) => {
-      const signature = lines.findIndex((l, i) => i > start && /E\. TANDA TANGAN|Rangkap ke-/i.test(l));
-      const end = starts[idx + 1] ?? (signature > start ? signature : lines.length);
-      const block = lines.slice(start, end);
-      const blockText = block.join('\n');
-      let jumlah = parseNumber(firstMatch(blockText, [
-        new RegExp(`(?:Jumlah(?:\\s*&\\s*Jenis Satuan)?|Qty|Quantity)\\s*:\\s*([\\d.,]+)`, 'i'),
-      ]));
-      let satuan = firstMatch(blockText, [
-        new RegExp(`(?:Satuan|Unit)\\s*:\\s*(${unitRegex()})\\b`, 'i'),
-        new RegExp(`\\b(${unitRegex()})(?![A-Z0-9])`, 'i'),
-      ]).toUpperCase();
-
-      for (let i = 0; i < block.length && !jumlah; i++) {
-        const line = block[i];
-        const qty = line.match(/-\s*([\d.,]+)\s*(?:-\s*[\d.,]+)?\s*$/)
-          || line.match(new RegExp(`\\b([\\d.,]+)\\s+(${unitRegex()})\\b`, 'i'));
-        const next = block[i + 1] || '';
-        const unitInNext = UNITS.find((u) => new RegExp(`^${u.replace(/[()]/g, '\\$&')}\\b`, 'i').test(next.trim()));
-        if (qty && (/Pos Tarif\/HS/i.test(line) || unitInNext || qty[2])) {
-          jumlah = parseNumber(qty[1]);
-          satuan = (qty[2] || unitInNext || satuan).toUpperCase();
-        }
-      }
-
-      const moneyCandidates = [];
-      // Positional fallback: in CEISA goods tables the price column is far
-      // right of quantity/weight. This survives browser line clustering that
-      // merges the price into the code/name row.
-      for (const lineObject of (page.lineObjects || []).slice(start, end)) {
-        for (const part of lineObject.parts || []) {
-          if (part.x >= 400 && /^[\d.,]+$/.test(part.text)) {
-            moneyCandidates.push(parseNumber(part.text));
-          }
-        }
-      }
-      for (const line of block) {
-        const trailing = line.match(/-\s*([\d.,]+)\s*$/);
-        if (trailing && !/Pos Tarif\/HS|Kategori/i.test(line) && parseNumber(trailing[1]) > 1000) {
-          moneyCandidates.push(parseNumber(trailing[1]));
-        }
-        if (/Pos Tarif\/HS/i.test(line)) {
-          const nums = [...line.matchAll(/-\s*([\d.,]+)/g)].map((m) => parseNumber(m[1]));
-          if (nums.length > 1) moneyCandidates.push(nums.at(-1));
-        } else if (/^-\s*[\d.,]+$/.test(line.trim())) {
-          moneyCandidates.push(parseNumber(line.replace('-', '')));
-        }
-        const labelled = line.match(/(?:Harga(?:\s+Penyerahan|\s+Satuan)?|Nilai(?:\s+Pabean|\s+CIF|\s+FOB)?|CIF|FOB|Amount|Total)[^:]*:\s*(?:[A-Z]{3}\s*)?([\d.,]+)/i);
-        if (labelled) moneyCandidates.push(parseNumber(labelled[1]));
-      }
-      const harga = moneyCandidates.filter((n) => n > 0).sort((a, b) => b - a)[0] || 0;
-      const decimals = [...blockText.matchAll(/-\s*(\d[\d.,]*)/g)].map((m) => parseNumber(m[1]));
-      push({
-        jumlah,
-        satuan,
-        harga,
-        beratBersih: parseNumber(firstMatch(blockText, [/Berat Bersih[^:]*:\s*([\d.,]+)/i])) || decimals.at(-2) || 0,
-        volume: parseNumber(firstMatch(blockText, [/Volume[^:]*:\s*([\d.,]+)/i])) || decimals.at(-1) || 0,
-      });
-    });
-    if (starts.length) continue;
-
-    // Generic table fallback: quantity + unit + last money value on a row.
-    // Names/codes may be present in the PDF but are deliberately not stored
-    // or displayed, per Rezi's revision.
-    for (const line of lines) {
-      if (!/^\d+\s+/.test(line) || /DOKUMEN PELENGKAP|INVOICE|PACKING LIST|KONTRAK/i.test(line)) continue;
-      const qty = line.match(new RegExp(`\\b([\\d.,]+)\\s+(${unitRegex()})\\b`, 'i'));
-      if (!qty) continue;
-      const nums = [...line.matchAll(/\b\d[\d.,]*\b/g)].map((m) => parseNumber(m[0]));
-      const harga = nums.filter((n) => n > parseNumber(qty[1])).sort((a, b) => b - a)[0] || 0;
-      push({ jumlah: parseNumber(qty[1]), satuan: qty[2], harga });
-    }
-  }
-  return goods;
-}
-
 function diagnosticText(pages, record, unreadFields) {
   const mask = (line) => line
     .replace(/\b\d{15,}\b/g, '[NOMOR PANJANG DISEMBUNYIKAN]')
@@ -417,7 +310,6 @@ export function parseCeisaText(pages, fileName = '') {
 
   const parties = parseParties(allLines, fullText);
   const supporting = parseSupportingDocs(safePages, fullText, allLines);
-  const barang = parseGoods(safePages);
 
   let valuta = firstMatch(fullText, [
     /(?:Valuta|Mata Uang|Currency)\s*:\s*([A-Z]{3})\b/i,
@@ -430,15 +322,6 @@ export function parseCeisaText(pages, fileName = '') {
     /(?:USD|EUR|SGD|CNY|JPY)\s*1\s*=\s*(?:Rp\.?\s*)?([\d.,]+)/i,
   ]));
 
-  const goodsTotal = barang.reduce((sum, item) => sum + (Number(item.harga) || 0), 0);
-  const labelledTotal = parseNumber(firstMatch(fullText, [
-    /Nilai Penggantian\/Nilai Jasa\s*:\s*([\d.,]+)/i,
-    /Harga Penyerahan\s*:\s*([\d.,]+)/i,
-    /(?:Nilai CIF|CIF)\s*:\s*(?:[A-Z]{3}\s*)?([\d.,]+)/i,
-    /(?:Nilai FOB|FOB)\s*:\s*(?:[A-Z]{3}\s*)?([\d.,]+)/i,
-    /Nilai Pabean\s*:\s*(?:[A-Z]{3}\s*)?([\d.,]+)/i,
-  ]));
-
   const fieldValues = {
     'Jenis dokumen': jenisDokumen,
     'Nomor Pengajuan': nomorPengajuan,
@@ -447,8 +330,6 @@ export function parseCeisaText(pages, fileName = '') {
     'Pengusaha TPB / Pengirim': parties.pengirim,
     'Penerima barang': parties.penerima,
     Valuta: valuta,
-    'Jumlah & jenis satuan': barang.some((b) => b.jumlah && b.satuan) ? 'terbaca' : '',
-    Harga: goodsTotal || labelledTotal,
     Invoice: supporting.invoice,
     'Packing List': supporting.packingList,
     Kontrak: supporting.kontrak,
@@ -482,9 +363,7 @@ export function parseCeisaText(pages, fileName = '') {
     penerima: parties.penerima,
     valuta,
     kurs,
-    totalHarga: goodsTotal || labelledTotal,
     ...supporting,
-    barang,
     inputDate: new Date().toISOString().slice(0, 10),
     warnings,
     unreadFields,

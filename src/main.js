@@ -3,7 +3,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 import * as XLSX from 'xlsx';
 import { extractPdfPages } from './pdfText.js';
 import { parseCeisaText, parseNumber } from './parser.js';
-import { createWorkbook, exportRows, quantitySummary } from './exporter.js';
+import { createWorkbook, exportRows } from './exporter.js';
 import '@fontsource/poppins/400.css';
 import '@fontsource/poppins/500.css';
 import '@fontsource/poppins/600.css';
@@ -29,7 +29,9 @@ const app = document.querySelector('#app');
 function loadRecords() {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Drop legacy quantity/price data so it never reappears in UI or export.
+    return parsed.map(({ barang, totalHarga, ...record }) => record);
   } catch {
     return [];
   }
@@ -58,17 +60,6 @@ function fmtNum(value, digits = 0) {
   }).format(Number(value) || 0);
 }
 
-function fmtMoney(value, valuta = 'IDR') {
-  const code = (valuta || 'IDR').toUpperCase();
-  try {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency', currency: code, maximumFractionDigits: code === 'IDR' ? 0 : 2,
-    }).format(Number(value) || 0);
-  } catch {
-    return `${code} ${fmtNum(value, 2)}`;
-  }
-}
-
 function statusClass(status) {
   return status.toLowerCase().replaceAll(' ', '-');
 }
@@ -84,7 +75,6 @@ function filteredRecords() {
     const haystack = [
       r.jenisDokumen, r.nomorPengajuan, r.nomorPendaftaran, r.pengirim, r.penerima,
       r.invoice, r.packingList, r.kontrak, r.awb, r.persetujuanTlddp, r.notes,
-      ...(r.barang || []).flatMap((b) => [b.jumlah, b.satuan]),
       ...(r.dokumenLain || []).flatMap((d) => [d.jenis, d.nomor]),
     ].join(' ').toLowerCase();
     return haystack.includes(q);
@@ -98,21 +88,13 @@ function duplicateOf(record, excludeId = '') {
   ));
 }
 
-function totalsByCurrency(list) {
-  const map = new Map();
-  for (const r of list) {
-    const code = (r.valuta || 'IDR').toUpperCase();
-    map.set(code, (map.get(code) || 0) + (Number(r.totalHarga) || 0));
-  }
-  return [...map.entries()].sort((a, b) => b[1] - a[1]);
-}
-
 function render() {
   const list = filteredRecords();
   const now = new Date();
   const thisMonth = records.filter((r) => r.tanggal?.startsWith(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)).length;
   const completed = records.filter((r) => r.status === 'Completed').length;
-  const totals = totalsByCurrency(records);
+  const pending = records.filter((r) => r.status !== 'Completed').length;
+  const bcKinds = new Set(records.map((r) => r.jenisDokumen).filter(Boolean)).size;
   const detail = records.find((r) => r.id === detailId);
 
   app.innerHTML = `
@@ -134,7 +116,7 @@ function render() {
       <div>
         <p class="eyebrow">IT INVENTORY · REPORT IT</p>
         <h1>Upload PDF.<br><span>Rekap jadi rapi.</span></h1>
-        <p class="hero-copy">Nomor pengajuan, pendaftaran, pengirim, penerima, jumlah & satuan, harga, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis. Periksa hasilnya, simpan, lalu ekspor ke Excel.</p>
+        <p class="hero-copy">Nomor pengajuan, pendaftaran, pengirim, penerima, valuta, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis. Periksa hasilnya, simpan, lalu ekspor ke Excel.</p>
         <div class="hero-points">
           <span>✓ Banyak PDF sekaligus</span><span>✓ Bisa diedit</span><span>✓ Tersimpan di browser ini</span>
         </div>
@@ -149,10 +131,10 @@ function render() {
     </section>
 
     <section class="stats reveal">
-      <article><span>Total dokumen</span><strong>${fmtNum(records.length)}</strong><small>${fmtNum(records.reduce((s, r) => s + quantitySummary(r).length, 0))} ringkasan satuan</small></article>
+      <article><span>Total dokumen</span><strong>${fmtNum(records.length)}</strong><small>${fmtNum(bcKinds)} jenis BC tercatat</small></article>
       <article><span>Dokumen bulan ini</span><strong>${fmtNum(thisMonth)}</strong><small>berdasarkan tanggal dokumen</small></article>
       <article><span>Completed</span><strong>${fmtNum(completed)}</strong><small>${records.length ? Math.round(completed / records.length * 100) : 0}% dari seluruh rekap</small></article>
-      <article class="money-stat"><span>Total nilai tercatat</span><strong>${totals.length ? esc(fmtMoney(totals[0][1], totals[0][0])) : 'Rp0'}</strong><small>${totals.length > 1 ? totals.slice(1).map(([c, v]) => esc(fmtMoney(v, c))).join(' · ') : 'sesuai valuta dokumen'}</small></article>
+      <article><span>Belum completed</span><strong>${fmtNum(pending)}</strong><small>perlu ditindaklanjuti</small></article>
     </section>
 
     ${drafts.length ? renderDrafts() : ''}
@@ -198,14 +180,13 @@ function renderEmpty() {
 function renderTable(list) {
   return `<div class="table-wrap"><table>
     <thead><tr>
-      <th>Tanggal</th><th>Dokumen</th><th>Pengirim → Penerima</th><th>Jumlah & Satuan</th><th class="num">Total</th><th>Status</th><th></th>
+      <th>Tanggal</th><th>Dokumen</th><th>Pengirim → Penerima</th><th>Dokumen pelengkap</th><th>Status</th><th></th>
     </tr></thead>
     <tbody>${list.map((r) => `<tr>
       <td><strong>${fmtDate(r.tanggal)}</strong><small>Input ${fmtDate(r.inputDate)}</small></td>
       <td><span class="bc-badge">${esc(r.jenisDokumen || '-')}</span><strong class="mono">${esc(r.nomorPendaftaran || '-')}</strong><small class="mono break">${esc(r.nomorPengajuan || '-')}</small></td>
       <td><strong>${esc(r.pengirim || '-')}</strong><small>→ ${esc(r.penerima || '-')}</small></td>
-      <td>${quantitySummary(r).map((b) => `<div class="goods-line"><span>${fmtNum(b.jumlah, b.jumlah % 1 ? 2 : 0)}</span><small>${esc(b.satuan)}</small></div>`).join('') || '-'}</td>
-      <td class="num"><strong>${esc(fmtMoney(r.totalHarga, r.valuta))}</strong><small>${esc(r.valuta || '')}</small></td>
+      <td><strong class="mono break">${esc(r.invoice || '-')}</strong><small>Invoice${r.packingList ? ` · PL ${esc(r.packingList)}` : ''}${r.awb ? ` · AWB ${esc(r.awb)}` : ''}</small></td>
       <td><span class="status ${statusClass(r.status)}">${esc(r.status)}</span>${r.notes ? `<small>${esc(r.notes)}</small>` : ''}</td>
       <td><div class="row-actions">
         <button title="Detail" data-action="detail" data-id="${r.id}">◉</button>
@@ -230,7 +211,8 @@ function renderDrafts() {
           <div><dt>Tanggal</dt><dd>${fmtDate(d.tanggal)}</dd></div>
           <div><dt>Pengirim</dt><dd>${esc(d.pengirim || '-')}</dd></div>
           <div><dt>Penerima</dt><dd>${esc(d.penerima || '-')}</dd></div>
-          <div><dt>Jumlah</dt><dd>${quantitySummary(d).map((b) => `${fmtNum(b.jumlah, b.jumlah % 1 ? 2 : 0)} ${esc(b.satuan)}`).join(' · ') || 'Tidak terbaca'} · ${esc(fmtMoney(d.totalHarga, d.valuta))}</dd></div>
+          <div><dt>Invoice</dt><dd class="mono break">${esc(d.invoice || '-')}</dd></div>
+          <div><dt>Valuta</dt><dd>${esc(d.valuta || '-')}</dd></div>
         </dl>
         ${dup ? `<div class="alert warn">⚠ Kemungkinan duplikat dengan dokumen tersimpan ${esc(dup.jenisDokumen)} ${esc(dup.nomorPendaftaran)}.</div>` : ''}
         ${d.warnings?.length ? `<div class="alert ${d.isScanned ? 'scan' : ''}">${d.warnings.map(esc).join('<br>')}</div>` : ''}
@@ -286,7 +268,7 @@ function renderEditor(record) {
         </section>
 
         <section class="form-section">
-          <div class="form-section-head"><span>02</span><div><h3>Pihak dan nilai</h3><p>Pengirim, penerima, valuta, dan kurs bila tercantum.</p></div></div>
+          <div class="form-section-head"><span>02</span><div><h3>Pihak dan valuta</h3><p>Pengirim, penerima, valuta, dan kurs bila tercantum.</p></div></div>
           <div class="form-grid">
             ${f('Pengusaha TPB / Pengirim', 'pengirim', record.pengirim)}
             ${f('Penerima barang', 'penerima', record.penerima)}
@@ -309,13 +291,6 @@ function renderEditor(record) {
           </div>
         </section>
 
-        <section class="form-section">
-          <div class="goods-editor-head">
-            <div class="form-section-head"><span>04</span><div><h3>Ringkasan jumlah & harga</h3><p>Nama dan kode barang tidak ditampilkan. Jumlah diringkas per satuan.</p></div></div>
-            <button type="button" class="btn ghost small" data-action="add-goods">＋ Tambah satuan</button>
-          </div>
-          <div id="goods-editor">${(quantitySummary(record).length ? quantitySummary(record) : [{}]).map(goodsRow).join('')}</div>
-        </section>
 
         ${record.diagnostic?.text ? `<details class="diagnostic editor-diagnostic"><summary>Diagnostik teks PDF</summary><p>PDF tidak diunggah. Ringkasan ini bisa disalin untuk memeriksa layout yang gagal.</p><textarea readonly rows="9">${esc(record.diagnostic.text)}</textarea><button type="button" class="btn ghost small" data-action="copy-editor-diagnostic">Salin diagnostik</button></details>` : ''}
 
@@ -325,17 +300,6 @@ function renderEditor(record) {
         </div>
       </form>
     </section>
-  </div>`;
-}
-
-function goodsRow(b = {}) {
-  return `<div class="goods-row">
-    <label>Jumlah<input name="g-jumlah" inputmode="decimal" value="${esc(b.jumlah ?? '')}" placeholder="0"></label>
-    <label>Jenis satuan<input name="g-satuan" value="${esc(b.satuan || '')}" placeholder="PCE / KG / MTR"></label>
-    <label>Harga<input name="g-harga" inputmode="decimal" value="${esc(b.harga ?? '')}" placeholder="0"></label>
-    <label>Berat bersih (kg)<input name="g-berat" inputmode="decimal" value="${esc(b.beratBersih ?? '')}"></label>
-    <label>Volume (m³)<input name="g-volume" inputmode="decimal" value="${esc(b.volume ?? '')}"></label>
-    <button type="button" class="icon-btn danger" data-action="remove-goods" title="Hapus ringkasan satuan" aria-label="Hapus ringkasan satuan">×</button>
   </div>`;
 }
 
@@ -350,7 +314,7 @@ function renderDetail(r) {
       <button class="icon-btn" data-action="close-detail" aria-label="Tutup">×</button></div>
       <div class="detail-hero">
         <span class="status ${statusClass(r.status)}">${esc(r.status)}</span>
-        <strong>${esc(fmtMoney(r.totalHarga, r.valuta))}</strong>
+        <strong>${esc(r.jenisDokumen || 'BC')} · ${esc(r.nomorPendaftaran || '-')}</strong>
         <span>${fmtDate(r.tanggal)} · ${esc(r.valuta || '-')} ${r.kurs ? `· Kurs ${fmtNum(r.kurs, 2)}` : ''}</span>
       </div>
       <dl class="detail-list">
@@ -364,15 +328,6 @@ function renderDetail(r) {
       <h3>Dokumen pelengkap</h3>
       <div class="doc-list">${docs.map(([k, v]) => `<div><span>${k}</span><strong class="mono break">${esc(v || '-')}</strong></div>`).join('')}</div>
       ${r.dokumenLain?.length ? `<h3>Semua dokumen pelengkap terbaca</h3><div class="doc-list">${r.dokumenLain.map((d) => `<div><span>${esc(d.jenis)}<small>${fmtDate(d.tanggal)}</small></span><strong class="mono break">${esc(d.nomor)}</strong></div>`).join('')}</div>` : ''}
-      <h3>Ringkasan jumlah & harga</h3>
-      <div class="detail-goods">${quantitySummary(r).map((b, i) => `<article>
-        <div><span>${i + 1}</span><div><strong>${fmtNum(b.jumlah, b.jumlah % 1 ? 4 : 0)} ${esc(b.satuan)}</strong><small>Ringkasan per jenis satuan</small></div></div>
-        <dl>
-          <div><dt>Harga</dt><dd>${esc(fmtMoney(b.harga, r.valuta))}</dd></div>
-          <div><dt>Berat bersih</dt><dd>${fmtNum(b.beratBersih, 4)} kg</dd></div>
-          <div><dt>Volume</dt><dd>${fmtNum(b.volume, 4)} m³</dd></div>
-        </dl>
-      </article>`).join('') || '<p>Tidak ada ringkasan jumlah.</p>'}</div>
       <div class="modal-actions">
         <button class="btn danger-ghost" data-action="delete" data-id="${r.id}">Hapus</button>
         <button class="btn primary" data-action="edit" data-id="${r.id}">Edit dokumen</button>
@@ -438,20 +393,11 @@ async function handleFiles(files) {
 function collectEditor(form) {
   const data = new FormData(form);
   const get = (name) => String(data.get(name) || '').trim();
-  const rows = [...form.querySelectorAll('.goods-row')];
-  const barang = rows.map((row) => {
-    const val = (name) => row.querySelector(`[name="${name}"]`)?.value.trim() || '';
-    return {
-      jumlah: parseNumber(val('g-jumlah')), satuan: val('g-satuan').toUpperCase(),
-      harga: parseNumber(val('g-harga')), beratBersih: parseNumber(val('g-berat')),
-      volume: parseNumber(val('g-volume')),
-    };
-  }).filter((b) => b.jumlah || b.harga);
   const dokumenLain = get('dokumenLain').split('\n').map((line) => {
     const [jenis = '', nomor = '', tanggal = ''] = line.split('|').map((s) => s.trim());
     return { jenis: jenis.toUpperCase(), nomor, tanggal };
   }).filter((d) => d.jenis && d.nomor);
-  const base = editing.record;
+  const { barang: _legacyBarang, totalHarga: _legacyTotal, ...base } = editing.record;
   return {
     ...base,
     jenisDokumen: get('jenisDokumen'), nomorPendaftaran: get('nomorPendaftaran'),
@@ -461,8 +407,7 @@ function collectEditor(form) {
     status: get('status'), inputDate: get('inputDate') || new Date().toISOString().slice(0, 10),
     invoice: get('invoice'), packingList: get('packingList'), kontrak: get('kontrak'),
     awb: get('awb'), persetujuanTlddp: get('persetujuanTlddp'), notes: get('notes'),
-    dokumenLain, barang,
-    totalHarga: barang.reduce((sum, b) => sum + b.harga, 0) || base.totalHarga || 0,
+    dokumenLain,
     warnings: [], unreadFields: [], isScanned: false, diagnostic: undefined,
   };
 }
@@ -528,8 +473,8 @@ document.addEventListener('click', (event) => {
     editing = { kind: 'draft', index: -1, record: {
       id: crypto.randomUUID(), fileName: 'Input manual', jenisDokumen: '', nomorPengajuan: '',
       nomorPendaftaran: '', tanggal: new Date().toISOString().slice(0, 10), status: 'Not started', notes: '',
-      pengirim: '', penerima: '', valuta: 'IDR', kurs: 0, totalHarga: 0, invoice: '', packingList: '',
-      kontrak: '', awb: '', persetujuanTlddp: '', dokumenLain: [], barang: [],
+      pengirim: '', penerima: '', valuta: 'IDR', kurs: 0, invoice: '', packingList: '',
+      kontrak: '', awb: '', persetujuanTlddp: '', dokumenLain: [],
       inputDate: new Date().toISOString().slice(0, 10), warnings: [],
     }};
     render();
@@ -541,7 +486,8 @@ document.addEventListener('click', (event) => {
     const draft = drafts[index];
     const dup = duplicateOf(draft);
     if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) return;
-    records.unshift(draft);
+    const { barang: _b, totalHarga: _t, ...cleanDraft } = draft;
+    records.unshift(cleanDraft);
     drafts.splice(index, 1);
     saveRecords(); render(); toast('Dokumen tersimpan ke rekap.');
   }
@@ -549,7 +495,8 @@ document.addEventListener('click', (event) => {
     const draft = drafts[index];
     const dup = duplicateOf(draft);
     if (!dup || !confirm(`Ganti data lama ${dup.jenisDokumen} ${dup.nomorPendaftaran} dengan hasil PDF ini?`)) return;
-    records = records.map((r) => r.id === dup.id ? { ...draft, id: dup.id } : r);
+    const { barang: _b2, totalHarga: _t2, ...cleanDraft2 } = draft;
+    records = records.map((r) => r.id === dup.id ? { ...cleanDraft2, id: dup.id } : r);
     drafts.splice(index, 1);
     saveRecords(); render(); toast('Data lama berhasil diganti.');
   }
@@ -569,8 +516,6 @@ document.addEventListener('click', (event) => {
     }
   }
   if (action === 'close-editor' || (action === 'close-editor-backdrop' && event.target === target)) { editing = null; render(); }
-  if (action === 'add-goods') document.querySelector('#goods-editor')?.insertAdjacentHTML('beforeend', goodsRow());
-  if (action === 'remove-goods') target.closest('.goods-row')?.remove();
   if (action === 'copy-diagnostic' || action === 'copy-editor-diagnostic') {
     const text = action === 'copy-diagnostic' ? drafts[index]?.diagnostic?.text : editing?.record?.diagnostic?.text;
     if (text) navigator.clipboard.writeText(text).then(() => toast('Diagnostik tersalin. PDF tidak diunggah.')).catch(() => toast('Gagal menyalin otomatis; blok teks diagnostik lalu salin manual.'));

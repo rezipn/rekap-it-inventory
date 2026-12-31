@@ -14,6 +14,7 @@ const base = parseCeisaText(pages([
   '1 INVOICE INV-001 01-01-2026',
   '2 PACKING LIST PL-001 01-01-2026',
   '3 AWB 123-45678901 01-01-2026',
+  'Harga penyerahan (Rp) : 1,500,000.00',
   '1 - Pos Tarif/HS : 61091000 - 10.0000 - 0.00',
   '- Kode Barang : KAOS-01 PCE (PIECE)',
   '- 1,500,000.00',
@@ -28,9 +29,9 @@ assert.equal(base.pengirim, 'PT CONTOH PENGIRIM');
 assert.equal(base.penerima, 'PT CONTOH PENERIMA');
 assert.equal(base.invoice, 'INV-001');
 assert.equal(base.awb, '123-45678901');
-assert.deepEqual(Object.keys(base.barang[0]).sort(), ['beratBersih', 'harga', 'jumlah', 'satuan', 'volume']);
-assert.equal(base.barang[0].jumlah, 10);
-assert.equal(base.barang[0].harga, 1500000);
+assert.equal('barang' in base, false);
+assert.equal('totalHarga' in base, false);
+assert.equal(base.valuta, 'IDR');
 
 // Split labels/values, spaced BC code, Indonesian date, valuta/kurs and
 // supporting documents split across lines.
@@ -68,9 +69,9 @@ assert.equal(split.valuta, 'USD');
 assert.equal(split.kurs, 16250.5);
 assert.equal(split.invoice, 'INV/SPLIT/001');
 assert.equal(split.packingList, 'PL-SPLIT-001');
-assert.equal(split.barang[0].jumlah, 25);
-assert.equal(split.barang[0].satuan, 'KG');
-assert.equal(split.barang[0].harga, 2500);
+assert.equal('barang' in split, false);
+assert.equal('totalHarga' in split, false);
+assert.ok(!split.unreadFields.some((f) => /jumlah|satuan|harga/i.test(f)));
 
 // Every supported BC title/code is detected without defaulting.
 for (const type of ['2.3', '2.5', '2.6.1', '2.6.2', '2.7', '3.0', '4.0', '4.1']) {
@@ -103,14 +104,11 @@ console.log('Parser test PASS');
 import * as XLSX from 'xlsx';
 import { createWorkbook, exportRows } from '../src/exporter.js';
 const wb = createWorkbook(XLSX, [base]);
-assert.deepEqual(wb.SheetNames, ['Rekap', 'Ringkasan Jumlah', 'Dokumen Pelengkap']);
+assert.deepEqual(wb.SheetNames, ['Rekap', 'Dokumen Pelengkap']);
 const rekap = XLSX.utils.sheet_to_json(wb.Sheets.Rekap);
-const detail = XLSX.utils.sheet_to_json(wb.Sheets['Ringkasan Jumlah']);
 assert.equal(rekap[0]['No Pendaftaran'], '123456');
-assert.equal(rekap[0]['Jumlah & Jenis Satuan'], '10 PCE (PIECE)');
-assert.equal(detail[0].Jumlah, 10);
-assert.equal(detail[0]['Jenis Satuan'], 'PCE (PIECE)');
-assert.equal(detail[0].Harga, 1500000);
-assert.ok(!JSON.stringify(exportRows([base])).match(/T-SHIRT|KAOS-01|Nama Barang|Kode Barang/));
-assert.ok(!JSON.stringify(detail).match(/T-SHIRT|KAOS-01|Nama Barang|Kode Barang/));
+assert.equal(rekap[0].Invoice, 'INV-001');
+const exported = JSON.stringify(exportRows([base]));
+assert.ok(!exported.match(/T-SHIRT|KAOS-01|Nama Barang|Kode Barang/));
+assert.ok(!exported.match(/Jumlah|Satuan|Harga|Berat|Volume/i));
 console.log('Excel export test PASS');
