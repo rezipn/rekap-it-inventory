@@ -1,0 +1,541 @@
+import * as pdfjs from 'pdfjs-dist/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import * as XLSX from 'xlsx';
+import { extractPdfPages } from './pdfText.js';
+import { parseCeisaText, parseNumber } from './parser.js';
+import { createWorkbook, exportRows } from './exporter.js';
+import './style.css';
+
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const STORAGE_KEY = 'rekap-it-inventory-v1';
+const STATUSES = ['Not started', 'In progress', 'Blocked', 'Completed'];
+const BC_TYPES = ['BC 2.3', 'BC 2.5', 'BC 2.6.1', 'BC 2.6.2', 'BC 2.7', 'BC 3.0', 'BC 4.0', 'BC 4.1'];
+
+let records = loadRecords();
+let drafts = [];
+let editing = null;
+let detailId = null;
+let filters = { q: '', jenis: '', status: '', from: '', to: '' };
+let toastTimer;
+
+const app = document.querySelector('#app');
+
+function loadRecords() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecords() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+}
+
+function esc(value = '') {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
+}
+
+function fmtDate(iso) {
+  if (!iso) return '-';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function fmtNum(value, digits = 0) {
+  return new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(Number(value) || 0);
+}
+
+function fmtMoney(value, valuta = 'IDR') {
+  const code = (valuta || 'IDR').toUpperCase();
+  try {
+    return new Intl.NumberFormat('id-ID', {
+      style: 'currency', currency: code, maximumFractionDigits: code === 'IDR' ? 0 : 2,
+    }).format(Number(value) || 0);
+  } catch {
+    return `${code} ${fmtNum(value, 2)}`;
+  }
+}
+
+function statusClass(status) {
+  return status.toLowerCase().replaceAll(' ', '-');
+}
+
+function filteredRecords() {
+  const q = filters.q.trim().toLowerCase();
+  return records.filter((r) => {
+    if (filters.jenis && r.jenisDokumen !== filters.jenis) return false;
+    if (filters.status && r.status !== filters.status) return false;
+    if (filters.from && (!r.tanggal || r.tanggal < filters.from)) return false;
+    if (filters.to && (!r.tanggal || r.tanggal > filters.to)) return false;
+    if (!q) return true;
+    const haystack = [
+      r.jenisDokumen, r.nomorPengajuan, r.nomorPendaftaran, r.pengirim, r.penerima,
+      r.invoice, r.packingList, r.kontrak, r.awb, r.persetujuanTlddp, r.notes,
+      ...(r.barang || []).flatMap((b) => [b.nama, b.kodeBarang, b.hs]),
+      ...(r.dokumenLain || []).flatMap((d) => [d.jenis, d.nomor]),
+    ].join(' ').toLowerCase();
+    return haystack.includes(q);
+  }).sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || '') || (b.inputDate || '').localeCompare(a.inputDate || ''));
+}
+
+function duplicateOf(record, excludeId = '') {
+  return records.find((r) => r.id !== excludeId && (
+    (record.nomorPengajuan && r.nomorPengajuan === record.nomorPengajuan) ||
+    (record.nomorPendaftaran && r.nomorPendaftaran === record.nomorPendaftaran && r.jenisDokumen === record.jenisDokumen)
+  ));
+}
+
+function totalsByCurrency(list) {
+  const map = new Map();
+  for (const r of list) {
+    const code = (r.valuta || 'IDR').toUpperCase();
+    map.set(code, (map.get(code) || 0) + (Number(r.totalHarga) || 0));
+  }
+  return [...map.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+function render() {
+  const list = filteredRecords();
+  const now = new Date();
+  const thisMonth = records.filter((r) => r.tanggal?.startsWith(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)).length;
+  const completed = records.filter((r) => r.status === 'Completed').length;
+  const totals = totalsByCurrency(records);
+  const detail = records.find((r) => r.id === detailId);
+
+  app.innerHTML = `
+  <div class="bg-orb orb-a"></div><div class="bg-orb orb-b"></div>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">▦</div>
+      <div><strong>Rekap IT Inventory</strong><span>Dokumen BC / CEISA</span></div>
+    </div>
+    <div class="top-actions">
+      <span class="privacy-pill">🔒 PDF diproses lokal di browser</span>
+      <button class="btn ghost" data-action="manual-add">＋ Input manual</button>
+      <button class="btn primary" data-action="choose-files">⬆ Upload PDF</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero reveal">
+      <div>
+        <p class="eyebrow">IT INVENTORY · REPORT IT</p>
+        <h1>Upload PDF.<br><span>Rekap jadi rapi.</span></h1>
+        <p class="hero-copy">Nomor pengajuan, pendaftaran, pengirim, penerima, barang, harga, invoice, packing list, kontrak, AWB, sampai persetujuan TLDDP dibaca otomatis. Periksa hasilnya, simpan, lalu ekspor ke Excel.</p>
+        <div class="hero-points">
+          <span>✓ Banyak PDF sekaligus</span><span>✓ Bisa diedit</span><span>✓ Tersimpan di browser ini</span>
+        </div>
+      </div>
+      <label class="dropzone" id="dropzone">
+        <input id="file-input" type="file" accept="application/pdf,.pdf" multiple hidden>
+        <div class="upload-icon">⇪</div>
+        <strong>Tarik PDF BC/CEISA ke sini</strong>
+        <span>atau klik untuk memilih satu / banyak file</span>
+        <small>BC 2.3 · 2.5 · 2.6.1 · 2.6.2 · 2.7 · 3.0 · 4.0 · 4.1</small>
+      </label>
+    </section>
+
+    <section class="stats reveal">
+      <article><span>Total dokumen</span><strong>${fmtNum(records.length)}</strong><small>${fmtNum(records.reduce((s, r) => s + (r.barang?.length || 0), 0))} baris barang</small></article>
+      <article><span>Dokumen bulan ini</span><strong>${fmtNum(thisMonth)}</strong><small>berdasarkan tanggal dokumen</small></article>
+      <article><span>Completed</span><strong>${fmtNum(completed)}</strong><small>${records.length ? Math.round(completed / records.length * 100) : 0}% dari seluruh rekap</small></article>
+      <article class="money-stat"><span>Total nilai tercatat</span><strong>${totals.length ? esc(fmtMoney(totals[0][1], totals[0][0])) : 'Rp0'}</strong><small>${totals.length > 1 ? totals.slice(1).map(([c, v]) => esc(fmtMoney(v, c))).join(' · ') : 'sesuai valuta dokumen'}</small></article>
+    </section>
+
+    ${drafts.length ? renderDrafts() : ''}
+
+    <section class="panel reveal">
+      <div class="panel-head">
+        <div><p class="eyebrow">REKAP</p><h2>Dokumen tersimpan</h2><p>${list.length} dari ${records.length} dokumen ditampilkan</p></div>
+        <div class="export-actions">
+          <button class="btn ghost" data-action="export-csv" ${list.length ? '' : 'disabled'}>Export CSV</button>
+          <button class="btn excel" data-action="export-excel" ${list.length ? '' : 'disabled'}>⬇ Export Excel</button>
+        </div>
+      </div>
+      <div class="filters">
+        <label class="search"><span>⌕</span><input id="filter-q" placeholder="Cari nomor, perusahaan, barang, invoice..." value="${esc(filters.q)}"></label>
+        <select id="filter-jenis"><option value="">Semua jenis BC</option>${BC_TYPES.map((t) => `<option ${filters.jenis === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <select id="filter-status"><option value="">Semua status</option>${STATUSES.map((s) => `<option ${filters.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <label>Tanggal dari<input id="filter-from" type="date" value="${esc(filters.from)}"></label>
+        <label>sampai<input id="filter-to" type="date" value="${esc(filters.to)}"></label>
+        <button class="btn ghost" data-action="reset-filter">Reset</button>
+      </div>
+      ${list.length ? renderTable(list) : renderEmpty()}
+    </section>
+
+    <footer>Data rekap hanya tersimpan di browser/perangkat ini. Export Excel berkala untuk backup. Website ini tidak menulis ke Google Sheet.</footer>
+  </main>
+
+  ${detail ? renderDetail(detail) : ''}
+  ${editing ? renderEditor(editing) : ''}
+  <div id="toast" class="toast" role="status"></div>
+  <div id="processing" class="processing" hidden><div class="spinner"></div><strong id="processing-text">Membaca PDF...</strong><span>Data tidak dikirim ke server.</span></div>`;
+
+  bindEvents();
+}
+
+function renderEmpty() {
+  return `<div class="empty">
+    <div>▤</div><h3>${records.length ? 'Tidak ada dokumen yang cocok' : 'Belum ada rekap'}</h3>
+    <p>${records.length ? 'Coba longgarkan pencarian atau filter tanggal.' : 'Upload PDF BC/CEISA pertama untuk mulai membuat rekap.'}</p>
+    ${records.length ? '' : '<button class="btn primary" data-action="choose-files">Upload PDF</button>'}
+  </div>`;
+}
+
+function renderTable(list) {
+  return `<div class="table-wrap"><table>
+    <thead><tr>
+      <th>Tanggal</th><th>Dokumen</th><th>Pengirim → Penerima</th><th>Barang</th><th class="num">Total</th><th>Status</th><th></th>
+    </tr></thead>
+    <tbody>${list.map((r) => `<tr>
+      <td><strong>${fmtDate(r.tanggal)}</strong><small>Input ${fmtDate(r.inputDate)}</small></td>
+      <td><span class="bc-badge">${esc(r.jenisDokumen || '-')}</span><strong class="mono">${esc(r.nomorPendaftaran || '-')}</strong><small class="mono break">${esc(r.nomorPengajuan || '-')}</small></td>
+      <td><strong>${esc(r.pengirim || '-')}</strong><small>→ ${esc(r.penerima || '-')}</small></td>
+      <td>${(r.barang || []).slice(0, 2).map((b) => `<div class="goods-line"><span>${esc(b.nama)}</span><small>${fmtNum(b.jumlah, b.jumlah % 1 ? 2 : 0)} ${esc(b.satuan)}</small></div>`).join('')}${r.barang?.length > 2 ? `<small>+${r.barang.length - 2} barang lain</small>` : ''}</td>
+      <td class="num"><strong>${esc(fmtMoney(r.totalHarga, r.valuta))}</strong><small>${esc(r.valuta || '')}</small></td>
+      <td><span class="status ${statusClass(r.status)}">${esc(r.status)}</span>${r.notes ? `<small>${esc(r.notes)}</small>` : ''}</td>
+      <td><div class="row-actions">
+        <button title="Detail" data-action="detail" data-id="${r.id}">◉</button>
+        <button title="Edit" data-action="edit" data-id="${r.id}">✎</button>
+        <button title="Hapus" class="danger" data-action="delete" data-id="${r.id}">⌫</button>
+      </div></td>
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function renderDrafts() {
+  return `<section class="panel draft-panel reveal">
+    <div class="panel-head"><div><p class="eyebrow">HASIL BACA PDF</p><h2>Periksa sebelum simpan</h2><p>${drafts.length} dokumen menunggu. Klik edit bila ada hasil baca yang perlu dibetulkan.</p></div>
+    <button class="btn ghost" data-action="clear-drafts">Buang semua</button></div>
+    <div class="draft-grid">${drafts.map((d, i) => {
+      const dup = duplicateOf(d);
+      return `<article class="draft-card">
+        <div class="draft-top"><span class="bc-badge">${esc(d.jenisDokumen || 'BC ?')}</span><span class="file-name">${esc(d.fileName)}</span></div>
+        <h3>${esc(d.nomorPendaftaran || 'Tanpa nomor pendaftaran')}</h3>
+        <p class="mono break">${esc(d.nomorPengajuan || '-')}</p>
+        <dl>
+          <div><dt>Tanggal</dt><dd>${fmtDate(d.tanggal)}</dd></div>
+          <div><dt>Pengirim</dt><dd>${esc(d.pengirim || '-')}</dd></div>
+          <div><dt>Penerima</dt><dd>${esc(d.penerima || '-')}</dd></div>
+          <div><dt>Barang</dt><dd>${d.barang?.length || 0} baris · ${esc(fmtMoney(d.totalHarga, d.valuta))}</dd></div>
+        </dl>
+        ${dup ? `<div class="alert warn">⚠ Kemungkinan duplikat dengan dokumen tersimpan ${esc(dup.jenisDokumen)} ${esc(dup.nomorPendaftaran)}.</div>` : ''}
+        ${d.warnings?.length ? `<div class="alert">${d.warnings.map(esc).join('<br>')}</div>` : ''}
+        <div class="draft-actions">
+          <button class="btn ghost" data-action="edit-draft" data-index="${i}">✎ Edit</button>
+          ${dup ? `<button class="btn ghost" data-action="replace-draft" data-index="${i}">Ganti data lama</button>` : ''}
+          <button class="btn primary" data-action="save-draft" data-index="${i}">${dup ? 'Simpan tetap' : 'Simpan'}</button>
+          <button class="btn danger-ghost" data-action="remove-draft" data-index="${i}">Buang</button>
+        </div>
+      </article>`;
+    }).join('')}</div>
+  </section>`;
+}
+
+function field(label, name, value, attrs = '') {
+  return `<label class="form-field"><span>${label}</span><input name="${name}" value="${esc(value ?? '')}" ${attrs}></label>`;
+}
+
+function renderEditor(record) {
+  const isDraft = editing.kind === 'draft';
+  return `<div class="modal-backdrop" data-action="close-editor-backdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-label="Edit dokumen">
+      <div class="modal-head"><div><p class="eyebrow">${isDraft ? 'HASIL BACA PDF' : 'EDIT REKAP'}</p><h2>${esc(record.jenisDokumen || 'Dokumen')} ${esc(record.nomorPendaftaran || '')}</h2></div>
+      <button class="icon-btn" data-action="close-editor">×</button></div>
+      <form id="editor-form">
+        <div class="form-grid">
+          <label class="form-field"><span>Jenis dokumen</span><select name="jenisDokumen">${BC_TYPES.map((t) => `<option ${record.jenisDokumen === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+          ${field('Nomor Pendaftaran', 'nomorPendaftaran', record.nomorPendaftaran, 'required')}
+          ${field('Nomor Pengajuan', 'nomorPengajuan', record.nomorPengajuan)}
+          ${field('Tanggal dokumen', 'tanggal', record.tanggal, 'type="date"')}
+          ${field('Pengusaha TPB / Pengirim', 'pengirim', record.pengirim)}
+          ${field('Penerima barang', 'penerima', record.penerima)}
+          ${field('Valuta', 'valuta', record.valuta, 'maxlength="3" placeholder="IDR / USD"')}
+          ${field('Kurs', 'kurs', record.kurs || '', 'inputmode="decimal"')}
+          <label class="form-field"><span>Status</span><select name="status">${STATUSES.map((s) => `<option ${record.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+          ${field('Input date', 'inputDate', record.inputDate, 'type="date"')}
+          ${field('Invoice', 'invoice', record.invoice)}
+          ${field('Packing List', 'packingList', record.packingList)}
+          ${field('Kontrak', 'kontrak', record.kontrak)}
+          ${field('AWB', 'awb', record.awb)}
+          <div class="span-2">${field('Persetujuan Menerima Subkontrak dari TLDDP', 'persetujuanTlddp', record.persetujuanTlddp)}</div>
+          <label class="form-field span-2"><span>Notes</span><textarea name="notes" rows="2">${esc(record.notes)}</textarea></label>
+          <label class="form-field span-2"><span>Dokumen pelengkap lain <small>satu baris: JENIS | NOMOR | TANGGAL</small></span>
+            <textarea name="dokumenLain" rows="4">${esc((record.dokumenLain || []).map((d) => `${d.jenis} | ${d.nomor} | ${d.tanggal || ''}`).join('\n'))}</textarea></label>
+        </div>
+
+        <div class="goods-editor-head"><h3>Detail barang</h3><button type="button" class="btn ghost small" data-action="add-goods">＋ Tambah barang</button></div>
+        <div id="goods-editor">${(record.barang?.length ? record.barang : [{}]).map(goodsRow).join('')}</div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-action="close-editor">Batal</button>
+          <button class="btn primary" type="submit">${isDraft ? 'Simpan ke rekap' : 'Simpan perubahan'}</button>
+        </div>
+      </form>
+    </section>
+  </div>`;
+}
+
+function goodsRow(b = {}) {
+  return `<div class="goods-row">
+    <label>Nama barang<input name="g-nama" value="${esc(b.nama || '')}"></label>
+    <label>Kode barang<input name="g-kode" value="${esc(b.kodeBarang || '')}"></label>
+    <label>HS<input name="g-hs" value="${esc(b.hs || '')}"></label>
+    <label>Jumlah<input name="g-jumlah" inputmode="decimal" value="${esc(b.jumlah ?? '')}"></label>
+    <label>Satuan<input name="g-satuan" value="${esc(b.satuan || '')}"></label>
+    <label>Harga<input name="g-harga" inputmode="decimal" value="${esc(b.harga ?? '')}"></label>
+    <label>Berat bersih<input name="g-berat" inputmode="decimal" value="${esc(b.beratBersih ?? '')}"></label>
+    <label>Volume<input name="g-volume" inputmode="decimal" value="${esc(b.volume ?? '')}"></label>
+    <button type="button" class="icon-btn danger" data-action="remove-goods" title="Hapus barang">×</button>
+  </div>`;
+}
+
+function renderDetail(r) {
+  const docs = [
+    ['Invoice', r.invoice], ['Packing List', r.packingList], ['Kontrak', r.kontrak],
+    ['AWB', r.awb], ['Persetujuan TLDDP', r.persetujuanTlddp],
+  ];
+  return `<div class="drawer-backdrop" data-action="close-detail-backdrop">
+    <aside class="drawer">
+      <div class="modal-head"><div><p class="eyebrow">DETAIL DOKUMEN</p><h2>${esc(r.jenisDokumen)} · ${esc(r.nomorPendaftaran)}</h2></div>
+      <button class="icon-btn" data-action="close-detail">×</button></div>
+      <div class="detail-hero">
+        <span class="status ${statusClass(r.status)}">${esc(r.status)}</span>
+        <strong>${esc(fmtMoney(r.totalHarga, r.valuta))}</strong>
+        <span>${fmtDate(r.tanggal)} · ${esc(r.valuta || '-')} ${r.kurs ? `· Kurs ${fmtNum(r.kurs, 2)}` : ''}</span>
+      </div>
+      <dl class="detail-list">
+        <div><dt>Nomor Pengajuan</dt><dd class="mono break">${esc(r.nomorPengajuan || '-')}</dd></div>
+        <div><dt>Pengusaha TPB / Pengirim</dt><dd>${esc(r.pengirim || '-')}</dd></div>
+        <div><dt>Penerima barang</dt><dd>${esc(r.penerima || '-')}</dd></div>
+        <div><dt>Input date</dt><dd>${fmtDate(r.inputDate)}</dd></div>
+        <div><dt>File asal</dt><dd>${esc(r.fileName || '-')}</dd></div>
+        <div><dt>Notes</dt><dd>${esc(r.notes || '-')}</dd></div>
+      </dl>
+      <h3>Dokumen pelengkap</h3>
+      <div class="doc-list">${docs.map(([k, v]) => `<div><span>${k}</span><strong class="mono break">${esc(v || '-')}</strong></div>`).join('')}</div>
+      ${r.dokumenLain?.length ? `<h3>Semua dokumen pelengkap terbaca</h3><div class="doc-list">${r.dokumenLain.map((d) => `<div><span>${esc(d.jenis)}<small>${fmtDate(d.tanggal)}</small></span><strong class="mono break">${esc(d.nomor)}</strong></div>`).join('')}</div>` : ''}
+      <h3>Detail barang</h3>
+      <div class="detail-goods">${(r.barang || []).map((b, i) => `<article>
+        <div><span>${i + 1}</span><div><strong>${esc(b.nama)}</strong><small>${esc(b.kodeBarang || '-')} · HS ${esc(b.hs || '-')}</small></div></div>
+        <dl><div><dt>Jumlah</dt><dd>${fmtNum(b.jumlah, b.jumlah % 1 ? 4 : 0)} ${esc(b.satuan)}</dd></div>
+        <div><dt>Harga</dt><dd>${esc(fmtMoney(b.harga, r.valuta))}</dd></div>
+        <div><dt>Berat bersih</dt><dd>${fmtNum(b.beratBersih, 4)} kg</dd></div>
+        <div><dt>Volume</dt><dd>${fmtNum(b.volume, 4)} m³</dd></div></dl>
+      </article>`).join('') || '<p>Tidak ada detail barang.</p>'}</div>
+      <div class="modal-actions">
+        <button class="btn danger-ghost" data-action="delete" data-id="${r.id}">Hapus</button>
+        <button class="btn primary" data-action="edit" data-id="${r.id}">Edit dokumen</button>
+      </div>
+    </aside>
+  </div>`;
+}
+
+function bindEvents() {
+  const input = document.querySelector('#file-input');
+  input?.addEventListener('change', () => handleFiles([...input.files]));
+  const dz = document.querySelector('#dropzone');
+  ['dragenter', 'dragover'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach((e) => dz?.addEventListener(e, (ev) => { ev.preventDefault(); dz.classList.remove('drag'); }));
+  dz?.addEventListener('drop', (ev) => handleFiles([...ev.dataTransfer.files]));
+
+  const bindFilter = (id, key) => document.querySelector(id)?.addEventListener('input', (e) => {
+    filters[key] = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const el = document.querySelector(id);
+    el?.focus();
+    if (pos !== undefined && el?.setSelectionRange) el.setSelectionRange(pos, pos);
+  });
+  bindFilter('#filter-q', 'q');
+  bindFilter('#filter-jenis', 'jenis');
+  bindFilter('#filter-status', 'status');
+  bindFilter('#filter-from', 'from');
+  bindFilter('#filter-to', 'to');
+
+  document.querySelector('#editor-form')?.addEventListener('submit', saveEditor);
+}
+
+async function handleFiles(files) {
+  const pdfs = files.filter((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+  if (!pdfs.length) return toast('Pilih file PDF BC/CEISA dulu ya.');
+  const overlay = document.querySelector('#processing');
+  const label = document.querySelector('#processing-text');
+  overlay.hidden = false;
+  const failures = [];
+  for (let i = 0; i < pdfs.length; i++) {
+    label.textContent = `Membaca PDF ${i + 1}/${pdfs.length}: ${pdfs[i].name}`;
+    try {
+      const pages = await extractPdfPages(await pdfs[i].arrayBuffer(), pdfjs, {
+        standardFontDataUrl: `${import.meta.env.BASE_URL}standard_fonts/`,
+        cMapUrl: `${import.meta.env.BASE_URL}cmaps/`,
+        cMapPacked: true,
+      });
+      drafts.unshift(parseCeisaText(pages, pdfs[i].name));
+    } catch (error) {
+      console.error(error);
+      failures.push(pdfs[i].name);
+    }
+  }
+  overlay.hidden = true;
+  render();
+  document.querySelector('.draft-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  toast(failures.length
+    ? `${pdfs.length - failures.length} PDF terbaca. Gagal: ${failures.join(', ')}`
+    : `${pdfs.length} PDF berhasil dibaca. Periksa lalu simpan.`);
+}
+
+function collectEditor(form) {
+  const data = new FormData(form);
+  const get = (name) => String(data.get(name) || '').trim();
+  const rows = [...form.querySelectorAll('.goods-row')];
+  const barang = rows.map((row) => {
+    const val = (name) => row.querySelector(`[name="${name}"]`)?.value.trim() || '';
+    return {
+      nama: val('g-nama'), kodeBarang: val('g-kode'), hs: val('g-hs'),
+      jumlah: parseNumber(val('g-jumlah')), satuan: val('g-satuan').toUpperCase(),
+      harga: parseNumber(val('g-harga')), beratBersih: parseNumber(val('g-berat')),
+      volume: parseNumber(val('g-volume')),
+    };
+  }).filter((b) => b.nama || b.kodeBarang || b.jumlah || b.harga);
+  const dokumenLain = get('dokumenLain').split('\n').map((line) => {
+    const [jenis = '', nomor = '', tanggal = ''] = line.split('|').map((s) => s.trim());
+    return { jenis: jenis.toUpperCase(), nomor, tanggal };
+  }).filter((d) => d.jenis && d.nomor);
+  const base = editing.record;
+  return {
+    ...base,
+    jenisDokumen: get('jenisDokumen'), nomorPendaftaran: get('nomorPendaftaran'),
+    nomorPengajuan: get('nomorPengajuan'), tanggal: get('tanggal'),
+    pengirim: get('pengirim'), penerima: get('penerima'),
+    valuta: get('valuta').toUpperCase(), kurs: parseNumber(get('kurs')),
+    status: get('status'), inputDate: get('inputDate') || new Date().toISOString().slice(0, 10),
+    invoice: get('invoice'), packingList: get('packingList'), kontrak: get('kontrak'),
+    awb: get('awb'), persetujuanTlddp: get('persetujuanTlddp'), notes: get('notes'),
+    dokumenLain, barang,
+    totalHarga: barang.reduce((sum, b) => sum + b.harga, 0) || base.totalHarga || 0,
+    warnings: [],
+  };
+}
+
+function saveEditor(event) {
+  event.preventDefault();
+  const record = collectEditor(event.currentTarget);
+  if (editing.kind === 'draft') {
+    const dup = duplicateOf(record);
+    if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) return;
+    records.unshift(record);
+    if (editing.index >= 0) drafts.splice(editing.index, 1);
+    toast('Dokumen tersimpan ke rekap.');
+  } else {
+    const dup = duplicateOf(record, record.id);
+    if (dup && !confirm(`Nomor ini juga dipakai dokumen ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan perubahan?`)) return;
+    records = records.map((r) => r.id === record.id ? record : r);
+    toast('Perubahan tersimpan.');
+  }
+  editing = null;
+  saveRecords();
+  render();
+}
+
+function exportExcel() {
+  const wb = createWorkbook(XLSX, filteredRecords());
+  XLSX.writeFile(wb, `rekap-it-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  toast('Excel berhasil dibuat.');
+}
+
+function exportCsv() {
+  const rows = exportRows(filteredRecords());
+  const headers = Object.keys(rows[0] || {});
+  const csv = [headers, ...rows.map((r) => headers.map((h) => r[h]))]
+    .map((row) => row.map((v) => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
+  const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rekap-it-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('CSV berhasil dibuat.');
+}
+
+function toast(message) {
+  const el = document.querySelector('#toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3600);
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target) return;
+  const action = target.dataset.action;
+  const id = target.dataset.id;
+  const index = Number(target.dataset.index);
+
+  if (action === 'choose-files') document.querySelector('#file-input')?.click();
+  if (action === 'manual-add') {
+    editing = { kind: 'draft', index: -1, record: {
+      id: crypto.randomUUID(), fileName: 'Input manual', jenisDokumen: 'BC 4.0', nomorPengajuan: '',
+      nomorPendaftaran: '', tanggal: new Date().toISOString().slice(0, 10), status: 'Completed', notes: '',
+      pengirim: '', penerima: '', valuta: 'IDR', kurs: 0, totalHarga: 0, invoice: '', packingList: '',
+      kontrak: '', awb: '', persetujuanTlddp: '', dokumenLain: [], barang: [],
+      inputDate: new Date().toISOString().slice(0, 10), warnings: [],
+    }};
+    render();
+  }
+  if (action === 'reset-filter') { filters = { q: '', jenis: '', status: '', from: '', to: '' }; render(); }
+  if (action === 'clear-drafts') { drafts = []; render(); }
+  if (action === 'remove-draft') { drafts.splice(index, 1); render(); }
+  if (action === 'save-draft') {
+    const draft = drafts[index];
+    const dup = duplicateOf(draft);
+    if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) return;
+    records.unshift(draft);
+    drafts.splice(index, 1);
+    saveRecords(); render(); toast('Dokumen tersimpan ke rekap.');
+  }
+  if (action === 'replace-draft') {
+    const draft = drafts[index];
+    const dup = duplicateOf(draft);
+    if (!dup || !confirm(`Ganti data lama ${dup.jenisDokumen} ${dup.nomorPendaftaran} dengan hasil PDF ini?`)) return;
+    records = records.map((r) => r.id === dup.id ? { ...draft, id: dup.id } : r);
+    drafts.splice(index, 1);
+    saveRecords(); render(); toast('Data lama berhasil diganti.');
+  }
+  if (action === 'edit-draft') { editing = { kind: 'draft', index, record: structuredClone(drafts[index]) }; render(); }
+  if (action === 'detail') { detailId = id; render(); }
+  if (action === 'close-detail' || (action === 'close-detail-backdrop' && event.target === target)) { detailId = null; render(); }
+  if (action === 'edit') {
+    const record = records.find((r) => r.id === id);
+    if (record) { editing = { kind: 'record', record: structuredClone(record) }; detailId = null; render(); }
+  }
+  if (action === 'delete') {
+    const record = records.find((r) => r.id === id);
+    if (record && confirm(`Hapus rekap ${record.jenisDokumen} ${record.nomorPendaftaran}?`)) {
+      records = records.filter((r) => r.id !== id);
+      detailId = null;
+      saveRecords(); render(); toast('Dokumen dihapus dari rekap.');
+    }
+  }
+  if (action === 'close-editor' || (action === 'close-editor-backdrop' && event.target === target)) { editing = null; render(); }
+  if (action === 'add-goods') document.querySelector('#goods-editor')?.insertAdjacentHTML('beforeend', goodsRow());
+  if (action === 'remove-goods') target.closest('.goods-row')?.remove();
+  if (action === 'export-excel') exportExcel();
+  if (action === 'export-csv') exportCsv();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') { editing = null; detailId = null; render(); }
+});
+
+render();
