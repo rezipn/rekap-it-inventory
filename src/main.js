@@ -34,6 +34,10 @@ let toastTimer;
 let hasRendered = false;
 
 const app = document.querySelector('#app');
+const toastBox = document.createElement('div');
+toastBox.className = 'toast-box';
+toastBox.setAttribute('aria-live', 'polite');
+document.body.appendChild(toastBox);
 
 function loadRecords() {
   try {
@@ -105,24 +109,35 @@ function recordDate(r){ return r.tanggal || r.inputDate || ''; }
 function renderRadial(entrance=false){
   const groups=BC_TYPES.map((type,i)=>({type,count:records.filter(r=>r.jenisDokumen===type).length,color:BC_COLORS[i]}));
   const total=groups.reduce((a,g)=>a+g.count,0), max=Math.max(1,...groups.map(g=>g.count));
+  const SLOTS=48;
+  // Alokasi segmen proporsional yang jumlahnya selalu tepat SLOTS (largest remainder),
+  // kelompok berisi minimal 1 segmen, supaya jarak antar segmen konsisten.
+  const raw=groups.map(g=>total?g.count/total*SLOTS:0);
+  const alloc=raw.map((v,i)=>groups[i].count?Math.max(1,Math.floor(v)):0);
+  let diff=SLOTS-alloc.reduce((a,b)=>a+b,0);
+  const order=groups.map((g,i)=>i).sort((a,b)=>(raw[b]-Math.floor(raw[b]))-(raw[a]-Math.floor(raw[a])));
+  for(let k=0;diff>0;k=(k+1)%order.length){ if(groups[order[k]].count){alloc[order[k]]++;diff--;} }
+  for(let k=order.length-1;diff<0;k=(k-1+order.length)%order.length){ const i=order[k]; if(alloc[i]>1){alloc[i]--;diff++;} }
   const ticks=[]; let cursor=0;
-  groups.forEach(g=>{
-    const n=total?Math.max(g.count?2:0,Math.round(g.count/total*40)):0;
-    for(let k=0;k<n && cursor<40;k++,cursor++){
-      const a=(cursor/40)*Math.PI*2-Math.PI/2, len=28+(g.count/max)*42;
-      const r1=94,r2=r1+len;
-      ticks.push(`<line class="radial-tick" pathLength="100" style="--tick-delay:${250+cursor*38}ms" x1="${150+Math.cos(a)*r1}" y1="${150+Math.sin(a)*r1}" x2="${150+Math.cos(a)*r2}" y2="${150+Math.sin(a)*r2}" stroke="${g.color}" stroke-width="15" stroke-linecap="round" opacity="${.55+.45*(g.count/max)}"><title>${g.type}: ${g.count} dokumen</title></line>`);
-    }
+  const tick=(color,len,opacity,title='')=>{
+    const a=(cursor/SLOTS)*Math.PI*2-Math.PI/2, r1=74, r2=r1+len;
+    const f=n=>Math.round(n*10)/10;
+    ticks.push(`<line class="radial-tick${title?'':' radial-tick-empty'}" pathLength="100" style="--tick-delay:${250+cursor*32}ms" x1="${f(120+Math.cos(a)*r1)}" y1="${f(120+Math.sin(a)*r1)}" x2="${f(120+Math.cos(a)*r2)}" y2="${f(120+Math.sin(a)*r2)}" stroke="${color}" stroke-width="9" stroke-linecap="round" opacity="${opacity}">${title}</line>`);
+    cursor++;
+  };
+  groups.forEach((g,i)=>{
+    const len=20+(g.count/max)*18;
+    for(let k=0;k<alloc[i];k++) tick(g.color,len,(.6+.4*(g.count/max)).toFixed(2),`<title>${g.type}: ${g.count} dokumen</title>`);
   });
-  for(;cursor<40;cursor++){const a=(cursor/40)*Math.PI*2-Math.PI/2;ticks.push(`<line class="radial-tick radial-tick-empty" pathLength="100" style="--tick-delay:${250+cursor*38}ms" x1="${150+Math.cos(a)*94}" y1="${150+Math.sin(a)*94}" x2="${150+Math.cos(a)*126}" y2="${150+Math.sin(a)*126}" stroke="#eadfea" stroke-width="15" stroke-linecap="round"/>`)}
+  for(;cursor<SLOTS;) tick('#eadfea',20,.75);
   return `<article class="card radial-card${entrance ? ' radial-animate' : ''}">
     <div class="card-head"><div><p class="eyebrow">SUMMARY</p><h2>Dokumen per jenis BC</h2></div><span class="saved-pill"><span data-count="${total}" data-count-delay="250">0</span> tercatat</span></div>
     <div class="radial-wrap">
-      <svg class="radial-chart" viewBox="0 0 300 300" role="img" aria-label="Chart radial dokumen per jenis BC">${ticks.join('')}
-        <text x="150" y="139" text-anchor="middle" class="radial-label">SUMMARY</text>
-        <text x="150" y="178" text-anchor="middle" class="radial-total" data-count="${total}" data-count-delay="250">0</text>
+      <svg class="radial-chart" viewBox="0 0 240 240" role="img" aria-label="Chart radial dokumen per jenis BC">${ticks.join('')}
+        <text x="120" y="112" text-anchor="middle" class="radial-label">SUMMARY</text>
+        <text x="120" y="146" text-anchor="middle" class="radial-total" data-count="${total}" data-count-delay="250">0</text>
       </svg>
-      <div class="radial-legend">${groups.map((g,i)=>`<div style="--legend-delay:${350+i*150}ms"><i style="background:${g.color}"></i><span>${g.type}</span><strong data-count="${g.count}" data-count-delay="${350+i*150}">0</strong><small data-count="${total?Math.round(g.count/total*100):0}" data-suffix="%" data-count-delay="${350+i*150}">0%</small></div>`).join('')}</div>
+      <div class="radial-legend">${groups.map((g,i)=>`<div style="--legend-delay:${350+i*130}ms"><i style="background:${g.color}"></i><span>${g.type}</span><strong data-count="${g.count}" data-count-delay="${350+i*130}">0</strong><small data-count="${total?Math.round(g.count/total*100):0}" data-suffix="%" data-count-delay="${350+i*130}">0%</small></div>`).join('')}</div>
     </div>
   </article>`;
 }
@@ -324,7 +339,6 @@ function render() {
   ${importPreview ? renderImportPreview() : ''}
   ${detail ? renderDetail(detail) : ''}
   ${editing ? renderEditor(editing.record) : ''}
-  <div id="toast" class="toast" role="status"></div>
   <div id="processing" class="processing" hidden><div class="spinner"></div><strong id="processing-text">Membaca PDF...</strong><span>Data tidak dikirim ke server.</span></div>`;
 
   bindEvents();
@@ -823,7 +837,7 @@ function bindEvents() {
 
 async function handleFiles(files) {
   const pdfs = files.filter((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
-  if (!pdfs.length) return toast('Pilih file PDF BC/CEISA dulu ya.');
+  if (!pdfs.length) return toast('Upload gagal', 'error', 'Pilih file PDF BC/CEISA dulu ya.');
   const overlay = document.querySelector('#processing');
   const label = document.querySelector('#processing-text');
   overlay.hidden = false;
@@ -845,9 +859,10 @@ async function handleFiles(files) {
   overlay.hidden = true;
   render();
   document.querySelector('.draft-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  toast(failures.length
-    ? `${pdfs.length - failures.length} PDF terbaca. Gagal: ${failures.join(', ')}`
-    : `${pdfs.length} PDF berhasil dibaca. Periksa lalu simpan.`);
+  const okCount = pdfs.length - failures.length;
+  if (okCount && failures.length) toast('Sebagian PDF berhasil dibaca', 'warning', `${okCount} berhasil, ${failures.length} gagal: ${failures.join(', ')}. Periksa hasil lalu simpan.`);
+  else if (failures.length) toast('Upload PDF gagal', 'error', `${failures.length} file gagal dibaca: ${failures.join(', ')}. Pastikan PDF berisi teks, bukan hasil scan.`);
+  else toast('Upload PDF berhasil', 'success', `${okCount} PDF berhasil dibaca. Periksa hasilnya lalu simpan ke rekap.`);
 }
 
 function collectEditor(form) {
@@ -876,7 +891,7 @@ function saveEditor(event) {
   event.preventDefault();
   const record = collectEditor(event.currentTarget);
   if (!record.jenisDokumen) {
-    toast('Pilih jenis dokumen dulu ya.');
+    toast('Belum bisa disimpan', 'warning', 'Pilih jenis dokumen dulu ya.');
     const control = event.currentTarget.querySelector('[name="jenisDokumen"]')?.closest('.custom-control');
     control?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (control) toggleCustomMenu(control);
@@ -884,15 +899,16 @@ function saveEditor(event) {
   }
   if (editing.kind === 'draft') {
     const dup = duplicateOf(record);
-    if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) return;
+    if (dup && !confirm(`Dokumen ini kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan sebagai data terpisah?`)) { toast('Penyimpanan dibatalkan', 'warning', `Dokumen kemungkinan duplikat dengan ${dup.jenisDokumen} ${dup.nomorPendaftaran || ''}.`); return; }
+    const manual = editing.index < 0;
     records.unshift(record);
     if (editing.index >= 0) drafts.splice(editing.index, 1);
-    toast('Dokumen tersimpan ke rekap.');
+    toast(manual ? 'Input manual berhasil' : 'Dokumen berhasil disimpan', dup ? 'warning' : 'success', `${record.jenisDokumen} ${record.nomorPendaftaran || ''} tersimpan ke rekap.${dup ? ' Catatan: kemungkinan duplikat.' : ''}`);
   } else {
     const dup = duplicateOf(record, record.id);
-    if (dup && !confirm(`Nomor ini juga dipakai dokumen ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan perubahan?`)) return;
+    if (dup && !confirm(`Nomor ini juga dipakai dokumen ${dup.jenisDokumen} ${dup.nomorPendaftaran}. Tetap simpan perubahan?`)) { toast('Perubahan dibatalkan', 'warning', `Nomor juga dipakai dokumen ${dup.jenisDokumen} ${dup.nomorPendaftaran || ''}.`); return; }
     records = records.map((r) => r.id === record.id ? record : r);
-    toast('Perubahan tersimpan.');
+    toast('Perubahan berhasil disimpan', dup ? 'warning' : 'success', `${record.jenisDokumen} ${record.nomorPendaftaran || ''} sudah diperbarui.${dup ? ' Catatan: nomor juga dipakai dokumen lain.' : ''}`);
   }
   editing = null;
   saveRecords();
@@ -942,10 +958,11 @@ async function handleImportFile(file) {
     };
     overlay.hidden = true;
     render();
+    toast('File import terbaca', 'info', `${parsed.records.length} baris siap diimport. Periksa preview lalu konfirmasi.`);
   } catch (error) {
     console.error(error);
     overlay.hidden = true;
-    toast(error?.message || 'File import gagal dibaca. Pastikan formatnya Excel/CSV dengan header IT Inventory.');
+    toast('Import gagal', 'error', error?.message || 'File import gagal dibaca. Pastikan formatnya Excel/CSV dengan header IT Inventory.');
   }
 }
 
@@ -966,17 +983,21 @@ function confirmImport() {
       added += 1;
     }
   });
+  const skipped = importPreview.skippedEmpty || 0;
   importPreview = null;
   saveRecords();
   render();
   document.querySelector('#panel-dokumen')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  toast(`Import selesai: ${added} ditambah, ${replaced} duplikat diganti.`);
+  toast('Import berhasil', 'success', `${added} data ditambah, ${replaced} duplikat diganti${skipped ? `, ${skipped} baris kosong dilewati` : ''}.`);
 }
 
 function exportExcel() {
-  const wb = createWorkbook(XLSX, filteredRecords());
-  XLSX.writeFile(wb, `rekap-it-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`);
-  toast('Excel berhasil dibuat.');
+  try {
+    const list = filteredRecords();
+    const wb = createWorkbook(XLSX, list);
+    XLSX.writeFile(wb, `rekap-it-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast(list.length ? 'Export Excel berhasil' : 'Export Excel kosong', list.length ? 'success' : 'warning', `${list.length} dokumen diexport ke Excel.`);
+  } catch (error) { console.error(error); toast('Export Excel gagal', 'error', 'File Excel tidak berhasil dibuat. Coba lagi ya.'); }
 }
 
 function exportCsv() {
@@ -990,16 +1011,26 @@ function exportCsv() {
   a.download = `rekap-it-inventory-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   URL.revokeObjectURL(url);
-  toast('CSV berhasil dibuat.');
+  toast(rows.length ? 'Export CSV berhasil' : 'Export CSV kosong', rows.length ? 'success' : 'warning', `${rows.length} dokumen diexport ke CSV.`);
 }
 
-function toast(message) {
-  const el = document.querySelector('#toast');
-  if (!el) return;
-  el.textContent = message;
-  el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3600);
+const TOAST_ICONS = { success: '✓', error: '!', warning: '!', info: 'i' };
+function toast(title, type = 'success', detail = '') {
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  const duration = type === 'error' ? 6500 : 4500;
+  el.style.setProperty('--toast-duration', `${duration}ms`);
+  el.innerHTML = `<span class="toast-icon" aria-hidden="true">${TOAST_ICONS[type] || '✓'}</span>
+    <span class="toast-text"><strong>${esc(title)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</span>
+    <button type="button" class="toast-close" aria-label="Tutup notifikasi">×</button>
+    <span class="toast-bar" aria-hidden="true"></span>`;
+  toastBox.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  const close = () => { el.classList.remove('show'); setTimeout(() => el.remove(), 280); };
+  el.querySelector('.toast-close').addEventListener('click', close);
+  setTimeout(close, duration);
+  while (toastBox.children.length > 3) toastBox.firstElementChild.remove();
 }
 
 document.addEventListener('click', (event) => {
@@ -1027,7 +1058,7 @@ document.addEventListener('click', (event) => {
   }
   if (action === 'reset-filter') { filters = { q: '', jenis: '', status: '', from: '', to: '' }; render(); }
   if (action === 'clear-drafts') { drafts = []; render(); }
-  if (action === 'remove-draft') { drafts.splice(index, 1); render(); }
+  if (action === 'remove-draft') { drafts.splice(index, 1); render(); toast('Draft dihapus', 'info', 'Hasil baca PDF dibuang dan tidak disimpan.'); }
   if (action === 'save-draft') {
     const draft = drafts[index];
     const dup = duplicateOf(draft);
@@ -1035,7 +1066,7 @@ document.addEventListener('click', (event) => {
     const { barang: _b, totalHarga: _t, ...cleanDraft } = draft;
     records.unshift(cleanDraft);
     drafts.splice(index, 1);
-    saveRecords(); render(); toast('Dokumen tersimpan ke rekap.');
+    saveRecords(); render(); toast('Dokumen berhasil disimpan', dup ? 'warning' : 'success', `${draft.jenisDokumen} ${draft.nomorPendaftaran || ''} tersimpan ke rekap.${dup ? ' Catatan: kemungkinan duplikat.' : ''}`);
   }
   if (action === 'replace-draft') {
     const draft = drafts[index];
@@ -1044,7 +1075,7 @@ document.addEventListener('click', (event) => {
     const { barang: _b2, totalHarga: _t2, ...cleanDraft2 } = draft;
     records = records.map((r) => r.id === dup.id ? { ...cleanDraft2, id: dup.id } : r);
     drafts.splice(index, 1);
-    saveRecords(); render(); toast('Data lama berhasil diganti.');
+    saveRecords(); render(); toast('Data lama berhasil diganti', 'success', `${draft.jenisDokumen} ${draft.nomorPendaftaran || ''} sudah diperbarui dari hasil PDF.`);
   }
   if (action === 'edit-draft') { editing = { kind: 'draft', index, record: structuredClone(drafts[index]) }; render(); }
   if (action === 'detail') { detailId = id; render(); }
@@ -1058,13 +1089,13 @@ document.addEventListener('click', (event) => {
     if (record && confirm(`Hapus rekap ${record.jenisDokumen} ${record.nomorPendaftaran}?`)) {
       records = records.filter((r) => r.id !== id);
       detailId = null;
-      saveRecords(); render(); toast('Dokumen dihapus dari rekap.');
+      saveRecords(); render(); toast('Dokumen berhasil dihapus', 'success', `${record.jenisDokumen} ${record.nomorPendaftaran || ''} dihapus dari rekap.`);
     }
   }
   if (action === 'close-editor' || (action === 'close-editor-backdrop' && event.target === target)) { editing = null; render(); }
   if (action === 'copy-diagnostic' || action === 'copy-editor-diagnostic') {
     const text = action === 'copy-diagnostic' ? drafts[index]?.diagnostic?.text : editing?.record?.diagnostic?.text;
-    if (text) navigator.clipboard.writeText(text).then(() => toast('Diagnostik tersalin. PDF tidak diunggah.')).catch(() => toast('Gagal menyalin otomatis; blok teks diagnostik lalu salin manual.'));
+    if (text) navigator.clipboard.writeText(text).then(() => toast('Diagnostik tersalin', 'success', 'PDF tidak diunggah.')).catch(() => toast('Gagal menyalin otomatis', 'error', 'Blok teks diagnostik lalu salin manual ya.'));
   }
   if (action === 'export-excel') exportExcel();
   if (action === 'export-csv') exportCsv();
